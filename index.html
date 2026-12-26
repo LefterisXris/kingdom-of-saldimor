@@ -9,6 +9,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="theme-color" content="#000000">
 <link rel="icon" href="assets/images/other/icon.webp">
+<link rel="apple-touch-icon" href="assets/icons/icon-192.png">
 <style>
   :root {
     --b: clamp(46px, 18.5vh, 84px);              /* διάμετρος κουμπιού αφής */
@@ -37,6 +38,16 @@
     touch-action: none;
   }
   body:not(.touch) canvas.small { width: 640px; height: 480px; }
+  /* Κινητό πλαγιαστά: η εικόνα γεμίζει όλη την οθόνη (ο καμβάς φαρδαίνει από το game.js). */
+  body.wide canvas {
+    height: 100vh; width: min(100vw, calc(100vh * 2240 / 960));
+    height: 100dvh; width: min(100vw, calc(100dvh * 2240 / 960));
+  }
+  #probe { position: fixed; visibility: hidden; pointer-events: none; padding-left: var(--sl); padding-right: var(--sr); }
+  #rotate {
+    display: none; position: fixed; left: 0; right: 0; top: calc(var(--st) + 75vw + 26px);
+    color: rgba(255, 255, 255, 0.55); text-align: center; font: 15px Georgia, 'Times New Roman', serif;
+  }
 
   /* Κουμπιά αφής: στις άκρες της οθόνης, έξω από την εικόνα όπου υπάρχει χώρος. */
   #pad { position: fixed; inset: 0; display: none; pointer-events: none; }
@@ -67,8 +78,15 @@
   [data-a="pause"]  { right: calc(var(--sr) + var(--g)); top: var(--top); }
   #fs               { right: calc(var(--sr) + var(--g) * 2 + var(--b) * 0.6); top: var(--top); }
 
+  /* Πλαγιαστά τα κουμπιά είναι πάνω στην εικόνα, γι' αυτό γίνονται πιο διάφανα μέχρι να πατηθούν. */
+  @media (orientation: landscape) {
+    #pad > div { background: rgba(20, 20, 20, 0.16); border-color: rgba(255, 255, 255, 0.3); color: rgba(255, 255, 255, 0.6); }
+    #pad > div.on { background: rgba(255, 215, 106, 0.4); border-color: rgba(255, 255, 255, 0.7); color: #fff; }
+  }
+
   /* Όρθιο κινητό: η εικόνα πάνω, τα κουμπιά στον ελεύθερο χώρο από κάτω. */
   @media (orientation: portrait) {
+    body.touch:not(.playing) #rotate { display: block; }
     :root { --b: clamp(56px, 20vw, 96px); --top: calc(var(--st) + 75vw + 10px); }
     body.touch { align-items: flex-start; }
     body.touch canvas { margin-top: var(--st); }
@@ -77,6 +95,8 @@
 </head>
 <body>
 <canvas id="game" width="1280" height="960"></canvas>
+<div id="probe"></div>
+<div id="rotate">↻ Rotate your phone for full screen</div>
 <div id="pad">
   <div data-a="left">◀</div>
   <div data-a="right">▶</div>
@@ -88,6 +108,15 @@
   <div data-a="pause" class="xs">II</div>
   <div id="fs" class="xs">⛶</div>
 </div>
+<script>
+  // Το manifest (εγκατάσταση στην αρχική οθόνη, πλήρης οθόνη) φορτώνεται μόνο από server, όχι από τοπικό αρχείο.
+  if (location.protocol.indexOf('http') === 0) {
+    var manifest = document.createElement('link');
+    manifest.rel = 'manifest';
+    manifest.href = 'manifest.json';
+    document.head.appendChild(manifest);
+  }
+</script>
 <script src="levels.js"></script>
 <script src="game.js"></script>
 </body>
