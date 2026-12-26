@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kingdom Of Saldimor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="assets/images/other/icon.webp">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas {
+    width: min(100vw, calc(100vh * 4 / 3));
+    height: min(100vh, calc(100vw * 3 / 4));
+    cursor: none;
+    image-rendering: auto;
+  }
+  canvas.small { width: 640px; height: 480px; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="960"></canvas>
+<script src="levels.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
