@@ -7,7 +7,7 @@
 (() => {
 'use strict';
 
-const VERSION = '1.4';
+const VERSION = '1.5';
 const W = 1280, H = 960, TILE = 64, STEP = 1000 / 60;
 const LEFT = -1, RIGHT = 1;
 // Σε κινητό πλαγιαστά ο καμβάς φαρδαίνει (VW > W) ώστε η πίστα να γεμίζει όλη την οθόνη.
@@ -31,7 +31,7 @@ function store(key, value) {
 
 const DEFAULT_KEYS = {
   left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'], jump: ['ArrowUp', 'KeyW', 'Space'],
-  crouch: ['ArrowDown', 'KeyS'], run: ['Shift'], attack: ['KeyZ', 'KeyJ'], spear: ['KeyX', 'KeyK'],
+  crouch: ['ArrowDown', 'KeyS'], run: ['Shift'], attack: ['KeyZ', 'KeyJ'], spear: ['KeyX', 'KeyK'], bro: ['KeyB'],
 };
 const defaultKeys = () => JSON.parse(JSON.stringify(DEFAULT_KEYS));
 const settings = Object.assign({ music: 1, sfx: 1, small: false, hero: 'elmar', keys: defaultKeys() }, load('saldimor.settings', {}));
@@ -50,7 +50,7 @@ const IMAGES = [
   ...range(1, 6).map(i => `books/Story Book (${i})`),
   ...['New_Game', 'Load_Chapter', 'Options', 'Credits'].flatMap(b => [`buttons/${b}`, `buttons/${b}(P)`]),
   ...range(1, 5).map(i => `chapters/Kingdom Map (${i})`),
-  ...['Elmar', 'Misa', 'Dimitris', 'Jungle Knight', 'Port Knight', 'Village Knight', 'Kelfar', 'Valador', 'King'].map(c => `characters/${c}`),
+  ...['Elmar', 'Misa', 'Dimitris', 'Dimitris_bro', 'Jungle Knight', 'Port Knight', 'Village Knight', 'Kelfar', 'Valador', 'King'].map(c => `characters/${c}`),
   ...['developementTeam', 'ESCnotifier', 'john', 'anestis', 'faih', 'kostas', 'george', 'maria', 'aris', 'lefteris', 'iwanna']
     .map((n, i) => `credits/${i < 2 ? n : n + 'Sword'}`),
   ...range(1, 5).map(i => `levelsbg/Level ${i}`),
@@ -149,6 +149,7 @@ const FX = {
   hurt: () => { tone({ f: 260, to: 70, dur: 0.28, type: 'sawtooth', vol: 0.2 }); tone({ noise: true, f: 900, to: 150, dur: 0.18, vol: 0.25 }); },
   alert: () => tone({ f: 880, to: 1320, dur: 0.09, vol: 0.07 }),
   warn: () => tone({ f: 140, to: 320, dur: 0.35, type: 'sawtooth', vol: 0.14 }),
+  roar: () => { tone({ f: 150, to: 55, dur: 0.75, type: 'sawtooth', vol: 0.32 }); tone({ noise: true, f: 1400, to: 200, dur: 0.7, vol: 0.3 }); },
   thud: () => { tone({ noise: true, f: 500, to: 60, dur: 0.4, vol: 0.5 }); tone({ f: 90, to: 35, dur: 0.4, type: 'sine', vol: 0.4 }); },
 };
 
@@ -281,12 +282,12 @@ function pollVirtual() {
     const ax = gp.axes[0] || 0;
     Object.assign(v, {
       left: ax < -0.4 || b(14), right: ax > 0.4 || b(15), jump: b(0), attack: b(2),
-      crouch: b(3) || b(1), spear: b(1), run: b(5), pause: b(9), back: b(8),
+      crouch: b(3) || b(1), spear: b(1), run: b(5), bro: b(4), pause: b(9), back: b(8),
     });
   }
   if (touch.active) {
     const h = touch.held;
-    for (const a of ['left', 'right', 'jump', 'attack', 'pause']) v[a] = v[a] || !!h[a];
+    for (const a of ['left', 'right', 'jump', 'attack', 'pause', 'bro']) v[a] = v[a] || !!h[a];
     v.spear = v.spear || !!h.spear;
     v.crouch = v.crouch || !!h.crouch || !!h.spear;
     v.run = v.run || touch.runLock;
@@ -304,7 +305,7 @@ function keyLabel(k) {
   if (k.startsWith('Digit')) return k.slice(5);
   return k.replace('Numpad', 'Num ').toUpperCase();
 }
-const TOUCH_LABELS = { left: '◀', right: '▶', jump: '▲', crouch: '▼', run: 'RUN', attack: '⚔', spear: '➹' };
+const TOUCH_LABELS = { left: '◀', right: '▶', jump: '▲', crouch: '▼', run: 'RUN', attack: '⚔', spear: '➹', bro: 'BRO' };
 const bindLabel = a => (touch.active ? TOUCH_LABELS[a] : settings.keys[a].length ? keyLabel(settings.keys[a][0]) : '?');
 
 // ---------------------------------------------------------------- Οθόνες / μεταβάσεις
@@ -423,7 +424,7 @@ const HEROES = {
 };
 // Συνοδοί: ακολουθούν τον ήρωα, βοηθούν στη μάχη και τον σώζουν μία φορά ανά checkpoint.
 const COMPANIONS = {
-  dimitris: { name: 'Dimitris', sheet: 'Dimitris', ...SHEET_6X3 },
+  dimitris: { name: 'Dimitris', sheet: 'Dimitris', bro: { sheet: 'Dimitris_bro', cell: 128 }, ...SHEET_6X3 },
 };
 if (!HEROES[settings.hero]) settings.hero = 'elmar';
 const hero = () => HEROES[settings.hero];
@@ -519,6 +520,8 @@ class Level {
     this.boss = this.characters.find(c => c.boss) || null;
     this.companion = hero().companion ? makeCompanion(COMPANIONS[hero().companion], this.player) : null;
     this.planes = [];
+    // BRO: μία χρήση από την αρχή της πίστας, και μία κάθε φορά που ο ήρωας πέφτει στη μία ζωή.
+    this.bro = this.companion ? { start: true, low: false, lastLives: this.player.lives, phase: null, t: 0, target: null, dir: RIGHT, fromX: 0, fromY: 0, bubble: 0 } : null;
     this.killed = 0;
     this.respawn = { x: 100, y: 734 };
     this.flags = [];
@@ -699,6 +702,7 @@ function handleInput(level, dt) {
   }
 
   if (act('jump')) jump(p);
+  if (actPressed('bro')) callBro(level);
   p.crouching = act('crouch');
 
   if (p.crouching && actPressed('spear') && p.thrust <= 0 && p.spears > 0) {
@@ -882,6 +886,95 @@ function tryRescue(level) {
   sfx('gainSound');
   return true;
 }
+// ---------------------------------------------------------------- BRO
+// Ο συνοδός μπαίνει μπροστά από τον ήρωα, βρυχάται, ορμά στον πιο κοντινό εχθρό και τον ρίχνει με μία γροθιά.
+const BRO_RANGE = 480, BRO_ROAR = 750, BRO_STRIKE = 240, BRO_FLEX = 750, BRO_BOSS_DAMAGE = 4;
+const BRO_LINE = 'LEAVE MY SISTER ALONE!';
+
+function broAvailable(level) {
+  const b = level.bro, c = level.companion, p = level.player;
+  return !!b && !b.phase && p.alive && c.dizzy <= 0 && (b.start || (b.low && p.lives === 1));
+}
+function broTarget(level) {
+  const p = level.player;
+  let best = null, bestScore = Infinity;
+  for (const e of level.characters) {
+    if (e.isPlayer || !e.alive) continue;
+    const dx = Math.abs(e.x - p.x);
+    if (dx > BRO_RANGE || Math.abs(e.y - p.y) > 220) continue;
+    const score = dx + (e.alert ? 0 : 200);      // προτιμά όποιον έχει ήδη καταλάβει τον ήρωα
+    if (score < bestScore) { bestScore = score; best = e; }
+  }
+  return best;
+}
+function callBro(level) {
+  if (!broAvailable(level)) return;
+  const b = level.bro, c = level.companion, p = level.player, target = broTarget(level);
+  if (!target) { level.toast = { text: 'No enemy close enough', t: 1200 }; return; }
+  if (b.low && p.lives === 1) b.low = false; else b.start = false;
+  Object.assign(b, { phase: 'roar', t: BRO_ROAR, target, dir: sign(target.x - p.x) || p.facing, bubble: 1900 });
+  p.invuln = Math.max(p.invuln, BRO_ROAR + BRO_STRIKE + BRO_FLEX + 600);
+  level.shake = 450;
+  FX.roar();
+  // Όσοι εχθροί είναι κοντά παγώνουν από τον φόβο όσο κρατά η σκηνή.
+  for (const e of level.characters) {
+    if (e.isPlayer || e.boss || !e.alive || Math.abs(e.x - p.x) > BRO_RANGE + 80) continue;
+    e.stun = Math.max(e.stun, BRO_ROAR + BRO_STRIKE + 500);
+    e.windup = 0;
+    e.attacking = false;
+    e.alert = true;
+    e.lostT = 0;
+  }
+}
+function broStrike(level, e, dir) {
+  if (!e.alive) return;
+  if (e.boss) {
+    e.lives -= BRO_BOSS_DAMAGE;
+    if (e.lives > 0) { e.mode = 'tired'; e.timer = 2500; e.moving = false; e.attacking = false; e.vx = 0; }
+  } else {
+    e.lives = 0;
+    e.vx = dir * 0.55;
+    e.vy = -0.5;
+  }
+  e.flash = 220;
+  e.bloodT = 600;
+  level.float(e, 'POW!', '#ffd76a');
+  level.shake = 420;
+  FX.hit();
+  FX.thud();
+  if (e.lives <= 0) { FX.kill(); die(level, e); }
+}
+function broUpdate(level, dt) {
+  const b = level.bro, c = level.companion, p = level.player, e = b.target;
+  b.t -= dt;
+  c.moving = c.running = c.crouching = false;
+  c.onGround = true;
+  c.facing = b.dir;
+  if (b.phase === 'roar') {
+    c.x = p.x + b.dir * 46;
+    c.y = p.y;
+    if (b.t <= 0) Object.assign(b, { phase: 'strike', t: BRO_STRIKE, fromX: c.x, fromY: c.y });
+  } else if (b.phase === 'strike') {
+    const k = 1 - Math.max(0, b.t) / BRO_STRIKE;
+    c.x = b.fromX + (e.x - b.dir * 44 - b.fromX) * k;
+    c.y = b.fromY + (e.y - b.fromY) * k;
+    if (b.t <= 0) { broStrike(level, e, b.dir); Object.assign(b, { phase: 'flex', t: BRO_FLEX }); }
+  } else if (b.t <= 0) {
+    b.phase = null;
+    b.target = null;
+    resetTrail(c, p, true);          // επιστρέφει πίσω από τον ήρωα
+    c.poof = 350;
+    c.cd = HELP_COOLDOWN;
+  }
+}
+// Η «φόρτιση» λόγω μίας ζωής δίνεται τη στιγμή που ο ήρωας πέφτει από περισσότερες ζωές στη μία.
+function updateBroCharge(level) {
+  const b = level.bro, p = level.player;
+  if (p.lives === 1 && b.lastLives > 1) b.low = true;
+  b.lastLives = p.lives;
+  b.bubble = Math.max(0, b.bubble - STEP);
+}
+
 function companionFrame(c) {
   const d = c.def;
   if (c.dizzy > 0) return d.death;
@@ -1124,8 +1217,9 @@ function think(level, dt) {
   const p = level.player, mate = level.companion;
   resolvePlayerAttack(level);
   if (mate) {
-    followPlayer(level, mate, p);
-    companionFight(level, mate, dt);
+    updateBroCharge(level);
+    if (level.bro.phase) broUpdate(level, dt);
+    else { followPlayer(level, mate, p); companionFight(level, mate, dt); }
     updatePlanes(level, dt);
   }
   for (const c of level.characters) {
@@ -1211,6 +1305,53 @@ function drawGate(level, off) {
   if (!open) text(`Defeat ${level.cfg.goal - level.killed} more`, x, top + 62, { size: 18, color: '#ddd' });
 }
 
+// Πόζες της σκηνής BRO. Αν ο συνοδός έχει δικό του φύλλο (def.bro: guard, roar, punch, flex) χρησιμοποιείται αυτό·
+// αλλιώς δανείζεται τις κοντινότερες πόζες από το βασικό φύλλο.
+function drawBro(level, off) {
+  const b = level.bro, c = level.companion, d = c.def;
+  const pose = b.phase === 'strike' ? 'punch' : b.phase === 'flex' ? 'flex' : (b.t > BRO_ROAR - 140 ? 'guard' : 'roar');
+  const angry = b.phase !== 'flex' ? `rgba(255,40,20,${0.18 + 0.14 * Math.sin(clock / 35)})` : null;
+  const jitter = pose === 'roar' ? Math.sin(clock / 14) * 3 : 0;
+  ctx.save();
+  ctx.translate(Math.round(c.x - off + 48 + jitter), Math.round(c.y + 91));
+  const grow = d.bro ? 1.15 : 1.3;          // «φουσκώνει» όσο κρατά η σκηνή
+  ctx.scale(grow, grow);
+  if (d.bro) {
+    const cell = d.bro.cell, i = ['guard', 'roar', 'punch', 'flex'].indexOf(pose), sheet = img[`characters/${d.bro.sheet}`];
+    if (b.dir === LEFT) ctx.scale(-1, 1);
+    ctx.drawImage(sheet, i * cell, 0, cell, cell, -cell / 2, -(cell - 5), cell, cell);
+  } else {
+    const frame = { guard: d.idle[0], roar: d.jump, punch: d.attack, flex: d.jump }[pose];
+    sprite(img[`characters/${d.sheet}`], frame, -48, -91, b.dir, angry);
+  }
+  ctx.restore();
+}
+function drawBubble(cx, bottom, str) {
+  const size = 24 * Math.min(ui, 1.5);
+  ctx.font = `bold ${size}px ${FONT}`;
+  const w = ctx.measureText(str).width + size * 1.4, h = size * 2;
+  const x = Math.max(8, Math.min(VW - w - 8, cx - w / 2)), y = Math.max(8, bottom - h - 18), r = h / 2;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.lineTo(cx + 12, y + h);
+  ctx.lineTo(cx, y + h + 16);
+  ctx.lineTo(cx - 12, y + h);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fillStyle = '#fff';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#1c1c1c';
+  ctx.stroke();
+  ctx.fillStyle = '#b3001b';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, x + w / 2, y + h / 2 + 1);
+}
+
 function renderLevel(level) {
   const off = level.xOffset(), bg = level.background, p = level.player;
   const span = level.w * TILE - VW;
@@ -1247,7 +1388,7 @@ function renderLevel(level) {
   const mate = level.companion;
   if (mate) {
     const mx = mate.x - off;
-    sprite(img[`characters/${mate.def.sheet}`], companionFrame(mate), mx, mate.y, mate.facing, mate.poof > 0 ? 'rgba(255,255,255,0.8)' : null);
+    if (!level.bro.phase) sprite(img[`characters/${mate.def.sheet}`], companionFrame(mate), mx, mate.y, mate.facing, mate.poof > 0 ? 'rgba(255,255,255,0.8)' : null);
     for (const pl of level.planes) {
       const x = pl.x - off, d = pl.dir || 1;
       ctx.fillStyle = '#fff';
@@ -1290,6 +1431,8 @@ function renderLevel(level) {
       ctx.drawImage(img[`blood/blood (${frame})`], x + 20, c.y + 40);
     }
   }
+  if (mate && level.bro.phase) drawBro(level, off);
+  if (mate && level.bro.bubble > 0) drawBubble(mate.x - off + 48, mate.y - (level.bro.phase ? 30 : 6), BRO_LINE);
   for (const h of level.hearts) if (!h.gained) ctx.drawImage(img['other/heart'], h.x - off, h.y - 15);
   for (const f of level.floaters) {
     ctx.globalAlpha = Math.min(1, f.t / 300);
@@ -1327,6 +1470,15 @@ function renderLevel(level) {
     ctx.drawImage(img[`characters/${mate.def.sheet}`], col * 96 + 18, r * 96 + 12, 60, 50, 10, y, size, size * 50 / 60);
     ctx.globalAlpha = 1;
     text(mate.rescue ? 'ready' : 'resting', 14 + size, y + size * 0.3, { size: 16 * s, align: 'left', color: mate.rescue ? '#9fd3ff' : '#888' });
+    if (broAvailable(level) && !touch.active) {
+      const by = y + size * 50 / 60 + 14, pulse = 0.5 + 0.5 * Math.sin(clock / 160);
+      ctx.fillStyle = `rgba(200,16,46,${0.75 + 0.25 * pulse})`;
+      ctx.strokeStyle = '#ffd76a';
+      ctx.lineWidth = 3;
+      ctx.fillRect(12, by, 190, 46);
+      ctx.strokeRect(12, by, 190, 46);
+      text(`BRO!   [ ${bindLabel('bro')} ]`, 107, by + 9, { size: 24, color: '#ffd76a' });
+    }
   }
   ctx.restore();
 }
@@ -1557,9 +1709,9 @@ states.options = {
 
 const ACTIONS = [
   ['left', 'Move left'], ['right', 'Move right'], ['jump', 'Jump'], ['crouch', 'Crouch'],
-  ['run', 'Run'], ['attack', 'Attack'], ['spear', 'Spear (while crouching)'],
+  ['run', 'Run'], ['attack', 'Attack'], ['spear', 'Spear (while crouching)'], ['bro', 'Bro (call your brother)'],
 ];
-const rowY = i => 230 + i * 68;
+const rowY = i => 222 + i * 64;
 states.controls = {
   waiting: null,
   rowAt() {
@@ -1585,7 +1737,7 @@ states.controls = {
         if (key !== 'Escape') this.bind(action, key);
       };
       sfx('optionsClick');
-    } else if (hot('Reset to defaults', 640, 760)) {
+    } else if (hot('Reset to defaults', 640, 770)) {
       settings.keys = defaultKeys();
       saveSettings();
       sfx('optionsClick');
@@ -1608,7 +1760,7 @@ states.controls = {
       const list = settings.keys[action].map(keyLabel).join('  or  ') || '— not set —';
       text(waiting ? 'Press a key…' : list, 970, y, { size: 28, align: 'right', color: waiting ? '#ffd76a' : '#9fd3ff' });
     });
-    button('Reset to defaults', 640, 760);
+    button('Reset to defaults', 640, 770);
     text('Gamepad: stick move · A jump · X attack · Y crouch · B spear · RB run · Start pause', 640, 850, { size: 18, color: '#aaa' });
     ctx.drawImage(img['options/back_button'], 10, 10);
     drawCursor();
@@ -1712,6 +1864,7 @@ function render() {
   layout();
   const level = state === states.level && !transition ? state.level : null;
   document.body.classList.toggle('playing', !!level && !level.paused && !level.over);
+  document.body.classList.toggle('bro', !!level && broAvailable(level));
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, VW, H);
   if (state === states.level) {
