@@ -50,7 +50,7 @@ const IMAGES = [
   ...range(1, 6).map(i => `books/Story Book (${i})`),
   ...['New_Game', 'Load_Chapter', 'Options', 'Credits'].flatMap(b => [`buttons/${b}`, `buttons/${b}(P)`]),
   ...range(1, 5).map(i => `chapters/Kingdom Map (${i})`),
-  ...['Elmar', 'Misa', 'Dimitris', 'Jungle Knight', 'Port Knight', 'Village Knight', 'Kelfar', 'Valador', 'King'].map(c => `characters/${c}`),
+  ...['Elmar', 'Misa', 'Dimitris', 'Dimitris_bro', 'Jungle Knight', 'Port Knight', 'Village Knight', 'Kelfar', 'Valador', 'King'].map(c => `characters/${c}`),
   ...['developementTeam', 'ESCnotifier', 'john', 'anestis', 'faih', 'kostas', 'george', 'maria', 'aris', 'lefteris', 'iwanna']
     .map((n, i) => `credits/${i < 2 ? n : n + 'Sword'}`),
   ...range(1, 5).map(i => `levelsbg/Level ${i}`),
@@ -424,7 +424,7 @@ const HEROES = {
 };
 // Συνοδοί: ακολουθούν τον ήρωα, βοηθούν στη μάχη και τον σώζουν μία φορά ανά checkpoint.
 const COMPANIONS = {
-  dimitris: { name: 'Dimitris', sheet: 'Dimitris', ...SHEET_6X3 },
+  dimitris: { name: 'Dimitris', sheet: 'Dimitris', bro: { sheet: 'Dimitris_bro', cell: 128 }, ...SHEET_6X3 },
 };
 if (!HEROES[settings.hero]) settings.hero = 'elmar';
 const hero = () => HEROES[settings.hero];
@@ -1314,7 +1314,8 @@ function drawBro(level, off) {
   const jitter = pose === 'roar' ? Math.sin(clock / 14) * 3 : 0;
   ctx.save();
   ctx.translate(Math.round(c.x - off + 48 + jitter), Math.round(c.y + 91));
-  ctx.scale(1.3, 1.3);                     // «φουσκώνει» όσο κρατά η σκηνή
+  const grow = d.bro ? 1.15 : 1.3;          // «φουσκώνει» όσο κρατά η σκηνή
+  ctx.scale(grow, grow);
   if (d.bro) {
     const cell = d.bro.cell, i = ['guard', 'roar', 'punch', 'flex'].indexOf(pose), sheet = img[`characters/${d.bro.sheet}`];
     if (b.dir === LEFT) ctx.scale(-1, 1);
