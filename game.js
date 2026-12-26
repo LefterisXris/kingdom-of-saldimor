@@ -29,7 +29,7 @@ const DEFAULT_KEYS = {
   crouch: ['ArrowDown', 'KeyS'], run: ['Shift'], attack: ['KeyZ', 'KeyJ'], spear: ['KeyX', 'KeyK'],
 };
 const defaultKeys = () => JSON.parse(JSON.stringify(DEFAULT_KEYS));
-const settings = Object.assign({ music: 1, sfx: 1, small: false, keys: defaultKeys() }, load('saldimor.settings', {}));
+const settings = Object.assign({ music: 1, sfx: 1, small: false, hero: 'elmar', keys: defaultKeys() }, load('saldimor.settings', {}));
 for (const a of Object.keys(DEFAULT_KEYS)) if (!Array.isArray(settings.keys[a])) settings.keys[a] = DEFAULT_KEYS[a].slice();
 const saveSettings = () => store('saldimor.settings', settings);
 canvas.classList.toggle('small', settings.small);
@@ -45,7 +45,7 @@ const IMAGES = [
   ...range(1, 6).map(i => `books/Story Book (${i})`),
   ...['New_Game', 'Load_Chapter', 'Options', 'Credits'].flatMap(b => [`buttons/${b}`, `buttons/${b}(P)`]),
   ...range(1, 5).map(i => `chapters/Kingdom Map (${i})`),
-  ...['Elmar', 'Jungle Knight', 'Port Knight', 'Village Knight', 'Kelfar', 'Valador', 'King'].map(c => `characters/${c}`),
+  ...['Elmar', 'Misa', 'Jungle Knight', 'Port Knight', 'Village Knight', 'Kelfar', 'Valador', 'King'].map(c => `characters/${c}`),
   ...['developementTeam', 'ESCnotifier', 'john', 'anestis', 'faih', 'kostas', 'george', 'maria', 'aris', 'lefteris', 'iwanna']
     .map((n, i) => `credits/${i < 2 ? n : n + 'Sword'}`),
   ...range(1, 5).map(i => `levelsbg/Level ${i}`),
@@ -281,7 +281,23 @@ function hot(label, cx, y, size = 30) {
 function button(label, cx, y, size = 30) {
   text(label, cx, y, { size, color: hot(label, cx, y, size) ? '#ffd76a' : '#fff' });
 }
-function drawCursor() { if (!touch.active) ctx.drawImage(img['other/CursorB'], mouse.x, mouse.y); }
+// Το γάντι σχεδιάζεται αναποδογυρισμένο ώστε να δείχνει πάνω-αριστερά, με την άκρη του δαχτύλου στο σημείο του κλικ.
+const CURSOR_TIP = { x: 2, y: 8 };
+let cursorImage = null;
+function drawCursor() {
+  if (touch.active) return;
+  if (!cursorImage) {
+    const src = img['other/CursorB'];
+    cursorImage = document.createElement('canvas');
+    cursorImage.width = src.width;
+    cursorImage.height = src.height;
+    const c = cursorImage.getContext('2d');
+    c.translate(0, src.height);
+    c.scale(1, -1);
+    c.drawImage(src, 0, 0);
+  }
+  ctx.drawImage(cursorImage, Math.round(mouse.x - CURSOR_TIP.x), Math.round(mouse.y - CURSOR_TIP.y));
+}
 function over(image, x, y) {
   return mouse.x >= x && mouse.x <= x + image.width && mouse.y >= y && mouse.y <= y + image.height;
 }
@@ -321,10 +337,21 @@ const anim = (frames, ms) => frames[Math.floor(clock / ms) % frames.length];
 const row = (col0, r, n) => range(col0, col0 + n - 1).map(c => [c, r]);
 
 // ---------------------------------------------------------------- Χαρακτήρες
-const PLAYER = {
-  idle: row(3, 2, 3), walk: row(0, 8, 5), run: row(2, 4, 4),
-  attack: [2, 6], death: [4, 1], jump: [2, 3], fall: [0, 4], crouch: [0, 1], stealth: [2, 7],
+// Οι διαθέσιμοι ήρωες: φύλλο sprites (κελιά 96px) και ποιο κελί [στήλη, γραμμή] αντιστοιχεί σε κάθε πόζα.
+// Νέο φύλλο σε διάταξη 6x3 φτιάχνεται με το tools/make_hero_sheet.py.
+const SHEET_6X3 = {
+  idle: row(1, 0, 2), crouch: [3, 0], jump: [4, 0], fall: [5, 0],
+  walk: row(0, 1, 5), attack: [5, 1], run: row(0, 2, 4), stealth: [4, 2], death: [5, 2],
 };
+const HEROES = {
+  elmar: {
+    name: 'Elmar', sheet: 'Elmar', idle: row(3, 2, 3), walk: row(0, 8, 5), run: row(2, 4, 4),
+    attack: [2, 6], death: [4, 1], jump: [2, 3], fall: [0, 4], crouch: [0, 1], stealth: [2, 7],
+  },
+  misa: { name: 'Misa', sheet: 'Misa', ...SHEET_6X3 },
+};
+if (!HEROES[settings.hero]) settings.hero = 'elmar';
+const hero = () => HEROES[settings.hero];
 // speed: ταχύτητα καταδίωξης, windup: χρόνος προειδοποίησης πριν το χτύπημα, cooldown: παύση ανάμεσα σε χτυπήματα.
 const ENEMIES = {
   'Jungle Knight': { idle: row(0, 8, 3), walk: row(0, 6, 4), attack: [0, 1], death: [2, 2], lives: 2, speed: 0.20, windup: 420, cooldown: 700 },
@@ -931,6 +958,7 @@ function think(level, dt) {
 
 // ---------------------------------------------------------------- Σχεδίαση πίστας
 function playerFrame(p) {
+  const PLAYER = hero();
   if (!p.alive) return PLAYER.death;
   if (p.thrust > 0) return PLAYER.stealth;
   if (p.swing > 0) return PLAYER.attack;
@@ -1035,7 +1063,7 @@ function renderLevel(level) {
     let tint = c.flash > 0 ? 'rgba(255,255,255,0.8)' : null;
     if (c.isPlayer) {
       if (c.alive && c.invuln > 0 && Math.floor(clock / 80) % 2) continue;   // αναβοσβήνει όσο είναι άτρωτος
-      sprite(img['characters/Elmar'], playerFrame(c), x, c.y, c.facing, tint);
+      sprite(img[`characters/${hero().sheet}`], playerFrame(c), x, c.y, c.facing, tint);
     } else {
       if (telegraphing(c)) {
         if (!tint) tint = `rgba(255,40,40,${0.25 + 0.25 * Math.sin(clock / 40)})`;
@@ -1181,6 +1209,7 @@ states.level = {
 const MENU_BUTTONS = [
   ['New_Game', 460], ['Load_Chapter', 560], ['Options', 660], ['Credits', 760],
 ];
+const HERO_BOX = { x: 40, y: 700, w: 230, h: 215 };
 states.menu = {
   hoverPlayed: false,
   enter() { music('Main_Menu_Music'); },
@@ -1188,8 +1217,15 @@ states.menu = {
     const b = MENU_BUTTONS.find(([name, y]) => over(img[`buttons/${name}`], 549, y));
     return b ? b[0] : null;
   },
+  overHero() { return mouse.x >= HERO_BOX.x && mouse.x <= HERO_BOX.x + HERO_BOX.w && mouse.y >= HERO_BOX.y && mouse.y <= HERO_BOX.y + HERO_BOX.h; },
   update() {
     const hover = this.hovered();
+    if (mouse.pressed && this.overHero()) {
+      const ids = Object.keys(HEROES);
+      settings.hero = ids[(ids.indexOf(settings.hero) + 1) % ids.length];
+      saveSettings();
+      sfx('optionsClick');
+    }
     if (mouse.pressed && hover) {
       sfx('swordClick', 0.5);
       if (hover === 'New_Game') {
@@ -1208,6 +1244,17 @@ states.menu = {
     ctx.drawImage(img['backgrounds/menubg'], 0, 0);
     const hover = this.hovered();
     for (const [name, y] of MENU_BUTTONS) ctx.drawImage(img[`buttons/${name}${name === hover ? '(P)' : ''}`], 549, y);
+    // Επιλογή ήρωα: κλικ στο πλαίσιο για αλλαγή.
+    const b = HERO_BOX, h = hero(), lit = this.overHero();
+    ctx.fillStyle = lit ? 'rgba(0,0,0,0.7)' : 'rgba(0,0,0,0.5)';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = lit ? '#ffd76a' : 'rgba(255,215,106,0.5)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    text('HERO', b.x + b.w / 2, b.y + 10, { size: 16, color: '#ccc' });
+    const [col, r] = anim(h.idle, 300);
+    ctx.drawImage(img[`characters/${h.sheet}`], col * 96, r * 96, 96, 96, b.x + b.w / 2 - 72, b.y + 22, 144, 144);
+    text(`◀  ${h.name}  ▶`, b.x + b.w / 2, b.y + 172, { size: 24, color: lit ? '#ffd76a' : '#fff' });
     text(`v${VERSION}`, 1266, 928, { size: 16, align: 'right', color: '#ddd' });
     drawCursor();
   },

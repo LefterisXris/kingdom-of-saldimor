@@ -32,5 +32,7 @@ Canvas 2D και σκέτη JavaScript, χωρίς βιβλιοθήκες και
 - `index.html`, `game.js` — το παιχνίδι
 - `levels.js` — οι πίστες (παράγονται από τα αρχικά `.tmx` του Tiled)
 - `assets/` — εικόνες (WebP) και ήχοι (OGG)
+- `tools/make_hero_sheet.py` — φτιάχνει φύλλο sprites ήρωα από εικόνα 6×3 πόζες σε ματζέντα φόντο
+  (οι πηγές στο `tools/sources/`). Νέος ήρωας δηλώνεται στο `HEROES` του `game.js`.
 - `tools/build_assets.py` — ξαναπαράγει `assets/` και `levels.js` από το αρχικό Java project:
   `python tools/build_assets.py "<φάκελος Java project>" .` (θέλει Pillow και ffmpeg)
