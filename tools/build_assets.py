@@ -3,7 +3,7 @@
 Χρήση:  python build_assets.py "<φάκελος Java project>" "<φάκελος εξόδου>"
 
 - Εικόνες  -> WebP (lossy για μεγάλες αδιαφανείς, lossless για sprites/tiles)
-- Ήχοι     -> OGG Vorbis (μέσω ffmpeg)
+- Ήχοι     -> OGG Vorbis και MP3 (μέσω ffmpeg)
 - Χάρτες   -> levels.js (αποκωδικοποιημένα TMX)
 """
 import base64
@@ -93,6 +93,10 @@ def main():
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
                         "-vn", "-c:a", "libvorbis", "-q:a", quality, str(dst)],
                        check=True)
+        # MP3 για browsers χωρίς Ogg Vorbis (Safari σε iPhone/iPad).
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+                        "-vn", "-c:a", "libmp3lame", "-q:a", "6" if quality == "2" else "4",
+                        str(dst.with_suffix(".mp3"))], check=True)
     total = sum(f.stat().st_size for f in OUT.rglob("*") if f.is_file())
     print(f"OK: {total / 1e6:.1f} MB σε {OUT}")
 
