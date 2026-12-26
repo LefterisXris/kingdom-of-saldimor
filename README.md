@@ -3,9 +3,19 @@
 HTML5 έκδοση του 2D platformer «Kingdom Of Saldimor» (αρχικά Java / Slick2D, 2014).
 Canvas 2D και σκέτη JavaScript, χωρίς βιβλιοθήκες και χωρίς build.
 
+**▶ Παίξε online: https://lefterisxris.github.io/kingdom-of-saldimor/**
+
+Παίζει σε υπολογιστή, tablet και κινητό, με πληκτρολόγιο, χειριστήριο ή αφή.
+
+| | |
+|---|---|
+| ![Κύριο μενού με επιλογή ήρωα](docs/screenshots/menu.jpg) | ![Μάχη στο δάσος του Oaktown](docs/screenshots/forest.jpg) |
+| ![Το λιμάνι του Waterwick](docs/screenshots/harbour.jpg) | ![Η μονομαχία με τον βασιλιά Valador](docs/screenshots/boss.jpg) |
+| ![Ο χάρτης των κεφαλαίων](docs/screenshots/map.jpg) | <img src="docs/screenshots/mobile.jpg" alt="Σε κινητό, με κουμπιά αφής" height="360"> |
+
 ## Παίξιμο
 
-Άνοιξε το `index.html` σε browser (διπλό κλικ, δεν χρειάζεται server).
+Online από το link παραπάνω, ή τοπικά ανοίγοντας το `index.html` σε browser (διπλό κλικ, δεν χρειάζεται server).
 
 | Ενέργεια | Πληκτρολόγιο | Χειριστήριο |
 |---|---|---|
