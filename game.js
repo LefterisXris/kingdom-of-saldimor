@@ -7,7 +7,7 @@
 (() => {
 'use strict';
 
-const VERSION = '1.2';
+const VERSION = '1.3';
 const W = 1280, H = 960, TILE = 64, STEP = 1000 / 60;
 const LEFT = -1, RIGHT = 1;
 const canvas = document.getElementById('game');
@@ -45,7 +45,7 @@ const IMAGES = [
   ...range(1, 6).map(i => `books/Story Book (${i})`),
   ...['New_Game', 'Load_Chapter', 'Options', 'Credits'].flatMap(b => [`buttons/${b}`, `buttons/${b}(P)`]),
   ...range(1, 5).map(i => `chapters/Kingdom Map (${i})`),
-  ...['Elmar', 'Misa', 'Jungle Knight', 'Port Knight', 'Village Knight', 'Kelfar', 'Valador', 'King'].map(c => `characters/${c}`),
+  ...['Elmar', 'Misa', 'Dimitris', 'Jungle Knight', 'Port Knight', 'Village Knight', 'Kelfar', 'Valador', 'King'].map(c => `characters/${c}`),
   ...['developementTeam', 'ESCnotifier', 'john', 'anestis', 'faih', 'kostas', 'george', 'maria', 'aris', 'lefteris', 'iwanna']
     .map((n, i) => `credits/${i < 2 ? n : n + 'Sword'}`),
   ...range(1, 5).map(i => `levelsbg/Level ${i}`),
@@ -408,7 +408,11 @@ const HEROES = {
     name: 'Elmar', sheet: 'Elmar', idle: row(3, 2, 3), walk: row(0, 8, 5), run: row(2, 4, 4),
     attack: [2, 6], death: [4, 1], jump: [2, 3], fall: [0, 4], crouch: [0, 1], stealth: [2, 7],
   },
-  misa: { name: 'Misa', sheet: 'Misa', ...SHEET_6X3 },
+  misa: { name: 'Misa', sheet: 'Misa', companion: 'dimitris', ...SHEET_6X3 },
+};
+// Συνοδοί: ακολουθούν τον ήρωα, βοηθούν στη μάχη και τον σώζουν μία φορά ανά checkpoint.
+const COMPANIONS = {
+  dimitris: { name: 'Dimitris', sheet: 'Dimitris', ...SHEET_6X3 },
 };
 if (!HEROES[settings.hero]) settings.hero = 'elmar';
 const hero = () => HEROES[settings.hero];
@@ -502,6 +506,8 @@ class Level {
       }
     }
     this.boss = this.characters.find(c => c.boss) || null;
+    this.companion = hero().companion ? makeCompanion(COMPANIONS[hero().companion], this.player) : null;
+    this.planes = [];
     this.killed = 0;
     this.respawn = { x: 100, y: 734 };
     this.flags = [];
@@ -592,7 +598,7 @@ function trapped(level, c, type) {
     c.lives--;
     c.invuln = 1500;
     c.flash = 200;
-    if (c.lives <= 0) die(level, c);
+    if (c.lives <= 0 && !tryRescue(level)) die(level, c);
   } else {
     c.trapDead = true;
     die(level, c);
@@ -710,7 +716,7 @@ function hurtPlayer(level, dir) {
   if (p.onGround) p.vy = -0.3;
   level.shake = 180;
   FX.hurt();
-  if (p.lives <= 0) die(level, p);
+  if (p.lives <= 0 && !tryRescue(level)) die(level, p);
 }
 
 function hitEnemy(level, e, dir, spear) {
@@ -757,6 +763,122 @@ function resolvePlayerAttack(level) {
       hitEnemy(level, e, p.facing, spear);
     }
   }
+}
+
+// ---------------------------------------------------------------- Συνοδός
+const FOLLOW_GAP = 58;          // πόσα pixels πίσω από τον ήρωα περπατά
+const HELP_COOLDOWN = 2500;     // ms ανάμεσα σε δύο βοήθειες στη μάχη
+const HELP_RANGE = 150, SWING_RANGE = 70;
+
+function makeCompanion(def, p) {
+  const c = {
+    def, x: p.x - FOLLOW_GAP, y: p.y, facing: RIGHT, vy: 0,
+    onGround: true, moving: false, running: false, crouching: false,
+    trail: [], i: 0, dist: 0, cd: 1200, swing: 0, throwT: 0, dizzy: 0, rescue: true, poof: 0,
+  };
+  resetTrail(c, p, true);
+  return c;
+}
+// Το «ίχνος» είναι οι θέσεις από όπου πέρασε ο ήρωας· ο συνοδός τις ακολουθεί FOLLOW_GAP pixels πίσω,
+// άρα κάνει ακριβώς τα ίδια άλματα και δεν κολλάει ποτέ σε εμπόδια ή παγίδες.
+function resetTrail(c, p, behind) {
+  const sample = (x, d) => ({ x, y: p.y, d, g: true, vy: 0, cr: false, run: false });
+  c.trail = behind ? [sample(p.x - FOLLOW_GAP, 0), sample(p.x, FOLLOW_GAP)] : [sample(p.x, 0)];
+  c.dist = behind ? FOLLOW_GAP : 0;
+  c.i = 0;
+  c.x = c.trail[0].x;
+  c.y = p.y;
+}
+function followPlayer(level, c, p) {
+  const last = c.trail[c.trail.length - 1], step = Math.hypot(p.x - last.x, p.y - last.y);
+  if (step > 200) {                       // ο ήρωας μεταφέρθηκε (παγίδα → checkpoint): εμφανίζεται δίπλα του
+    resetTrail(c, p, false);
+    c.poof = 400;
+  } else if (step > 0.5) {
+    // Η απόσταση μετριέται μόνο οριζόντια: άλμα επί τόπου δεν τον φέρνει πάνω στον ήρωα.
+    c.dist += Math.abs(p.x - last.x);
+    c.trail.push({ x: p.x, y: p.y, d: c.dist, g: p.onGround, vy: p.vy, cr: p.crouching, run: p.running });
+  } else {
+    Object.assign(last, { x: p.x, y: p.y, g: p.onGround, vy: p.vy, cr: p.crouching });
+  }
+  const fromX = c.x, fromI = c.i, n = c.trail.length;
+  if (c.dizzy <= 0) {
+    let steps = 0;
+    while (c.i < n - 1 && c.dist - c.trail[c.i + 1].d >= FOLLOW_GAP && steps++ < 4) c.i++;
+    if (c.i === fromI && !c.trail[c.i].g && c.i < n - 1) c.i++;      // δεν σταματά ποτέ στον αέρα
+  }
+  const at = c.trail[c.i];
+  c.x = at.x;
+  c.y = at.y;
+  c.vy = at.vy;
+  c.onGround = at.g;
+  c.moving = Math.abs(c.x - fromX) > 0.05;
+  c.running = c.moving && at.run;
+  c.crouching = c.moving ? at.cr : p.crouching;
+  if (c.swing <= 0 && c.throwT <= 0) c.facing = c.moving ? sign(c.x - fromX) || c.facing : p.facing;
+  if (c.i > 600) { c.trail.splice(0, c.i - 10); c.i = 10; }
+}
+// Βοηθά με όποιον εχθρό έχει ήδη καταλάβει τον ήρωα: σακίδιο από κοντά, χάρτινο αεροπλανάκι από μακριά.
+// Τον αρχηγό τον χτυπά μόνο όταν είναι εκτεθειμένος, ώστε η μονομαχία να μένει του παίκτη.
+function companionFight(level, c, dt) {
+  for (const t of ['cd', 'swing', 'throwT', 'dizzy', 'poof']) c[t] = Math.max(0, c[t] - dt);
+  if (c.dizzy > 0 || c.cd > 0 || !level.player.alive) return;
+  let target = null, best = HELP_RANGE;
+  for (const e of level.characters) {
+    if (e.isPlayer || !e.alive || !e.alert) continue;
+    if (e.boss && e.mode !== 'tired' && e.mode !== 'recover') continue;
+    const dx = Math.abs(e.x - c.x);
+    if (dx <= best && Math.abs(e.y - c.y) <= 70) { best = dx; target = e; }
+  }
+  if (!target) return;
+  const dir = sign(target.x - c.x) || c.facing;
+  c.cd = HELP_COOLDOWN;
+  c.facing = dir;
+  if (best <= SWING_RANGE) {
+    c.swing = 240;
+    hitEnemy(level, target, dir, false);
+  } else {
+    c.throwT = 280;
+    FX.swing();
+    level.planes.push({ x: c.x + 48 + dir * 24, y: c.y + 52, target, t: 1500 });
+  }
+}
+function updatePlanes(level, dt) {
+  for (const pl of level.planes) {
+    const tx = pl.target.x + 48, ty = pl.target.y + 55, dx = tx - pl.x, dy = ty - pl.y, d = Math.hypot(dx, dy);
+    pl.t -= dt;
+    pl.dir = sign(dx) || pl.dir || 1;
+    if (d <= 0.7 * dt + 14) {
+      if (pl.target.alive) hitEnemy(level, pl.target, pl.dir, false);
+      pl.t = 0;
+    } else {
+      pl.x += dx / d * 0.7 * dt;
+      pl.y += dy / d * 0.7 * dt;
+    }
+  }
+  level.planes = level.planes.filter(pl => pl.t > 0);
+}
+// Όταν ο ήρωας θα έχανε την τελευταία του ζωή, ο συνοδός τον σώζει (μία φορά ανά checkpoint).
+function tryRescue(level) {
+  const c = level.companion, p = level.player;
+  if (!c || !c.rescue) return false;
+  c.rescue = false;
+  c.dizzy = 3500;
+  p.lives = 1;
+  p.invuln = 2500;
+  level.toast = { text: `${c.def.name} saved you!`, t: 3000 };
+  sfx('gainSound');
+  return true;
+}
+function companionFrame(c) {
+  const d = c.def;
+  if (c.dizzy > 0) return d.death;
+  if (c.swing > 0) return d.attack;
+  if (c.throwT > 0) return d.stealth;
+  if (!c.onGround) return c.vy >= 0 ? d.fall : d.jump;
+  if (c.crouching) return d.crouch;
+  if (c.running) return anim(d.run, 120);
+  return c.moving ? anim(d.walk, 120) : anim(d.idle, 300);
 }
 
 // ---------------------------------------------------------------- Νοημοσύνη εχθρών
@@ -987,8 +1109,13 @@ function bossThink(level, e, dt) {
 }
 
 function think(level, dt) {
-  const p = level.player;
+  const p = level.player, mate = level.companion;
   resolvePlayerAttack(level);
+  if (mate) {
+    followPlayer(level, mate, p);
+    companionFight(level, mate, dt);
+    updatePlanes(level, dt);
+  }
   for (const c of level.characters) {
     c.flash = Math.max(0, c.flash - dt);
     c.bloodT = Math.max(0, c.bloodT - dt);
@@ -1008,6 +1135,7 @@ function think(level, dt) {
     level.flags.push({ x: p.x, y: p.y });
     level.nextCheckpoint = (Math.floor(p.x / CHECKPOINT_EVERY) + 1) * CHECKPOINT_EVERY;
     level.toast = { text: 'Checkpoint reached!', t: 2500 };
+    if (mate && !mate.rescue) { mate.rescue = true; level.float(p, `${mate.def.name} is ready again`, '#9fd3ff'); }
     sfx('gainSound');
   }
   if (level.toast && (level.toast.t -= dt) <= 0) level.toast = null;
@@ -1097,6 +1225,25 @@ function renderLevel(level) {
   drawGate(level, off);
   for (const f of level.flags) drawFlag(f.x - off, f.y);
 
+  const mate = level.companion;
+  if (mate) {
+    const mx = mate.x - off;
+    sprite(img[`characters/${mate.def.sheet}`], companionFrame(mate), mx, mate.y, mate.facing, mate.poof > 0 ? 'rgba(255,255,255,0.8)' : null);
+    for (const pl of level.planes) {
+      const x = pl.x - off, d = pl.dir || 1;
+      ctx.fillStyle = '#fff';
+      ctx.strokeStyle = '#8a8a8a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x + 16 * d, pl.y);
+      ctx.lineTo(x - 12 * d, pl.y - 8);
+      ctx.lineTo(x - 5 * d, pl.y);
+      ctx.lineTo(x - 12 * d, pl.y + 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
   // Πρώτα οι εχθροί, μετά ο παίκτης από πάνω.
   for (const c of [...level.characters.slice(1), p]) {
     if (c.trapDead) continue;
@@ -1148,6 +1295,15 @@ function renderLevel(level) {
   } else {
     const met = level.killed >= level.cfg.goal;
     text(`Defeated  ${level.killed} / ${level.cfg.goal}`, 14, 132, { size: 24 * Math.min(ui, 1.5), align: 'left', color: met ? '#ffd76a' : '#fff' });
+  }
+  if (mate) {
+    // Ένδειξη διάσωσης: το πρόσωπο του συνοδού, σβησμένο όταν έχει ήδη χρησιμοποιηθεί.
+    const s = Math.min(ui, 1.5), size = 60 * s, y = (level.boss ? 124 : 132 + 30 * s);
+    const [col, r] = mate.def.idle[0];
+    ctx.globalAlpha = mate.rescue ? 1 : 0.3;
+    ctx.drawImage(img[`characters/${mate.def.sheet}`], col * 96 + 18, r * 96 + 12, 60, 50, 10, y, size, size * 50 / 60);
+    ctx.globalAlpha = 1;
+    text(mate.rescue ? 'ready' : 'resting', 14 + size, y + size * 0.3, { size: 16 * s, align: 'left', color: mate.rescue ? '#9fd3ff' : '#888' });
   }
 }
 
@@ -1245,7 +1401,7 @@ states.level = {
     const big = ui > 1, size = 22 * ui;
     let y = big ? 132 + 40 * Math.min(ui, 1.5) : 6;
     for (const message of levelMessage(level)) {
-      for (const line of wrap(message, big ? 1180 : 1e9, size)) { text(line, 640, y, { size }); y += size * 1.3 + (big ? 0 : 5); }
+      for (const line of wrap(message, big ? 1000 : 1e9, size)) { text(line, 640, y, { size }); y += size * 1.3 + (big ? 0 : 5); }
     }
     if (level.toast) text(level.toast.text, 640, big ? Math.max(y + 20, 330) : 120, { size: 30 * Math.min(ui, 1.5), color: '#ffe08a' });
     if (level.over) drawOverlay(OVER_MENU, 0.65);
@@ -1300,9 +1456,13 @@ states.menu = {
     ctx.lineWidth = 3;
     ctx.strokeRect(b.x, b.y, b.w, b.h);
     text('HERO', b.x + b.w / 2, b.y + 10, { size: 16, color: '#ccc' });
-    const [col, r] = anim(h.idle, 300);
-    ctx.drawImage(img[`characters/${h.sheet}`], col * 96, r * 96, 96, 96, b.x + b.w / 2 - 72, b.y + 22, 144, 144);
-    text(`◀  ${h.name}  ▶`, b.x + b.w / 2, b.y + 172, { size: 24, color: lit ? '#ffd76a' : '#fff' });
+    const [col, r] = anim(h.idle, 300), mate = COMPANIONS[h.companion];
+    if (mate) {
+      const [mc, mr] = anim(mate.idle, 300);
+      ctx.drawImage(img[`characters/${mate.sheet}`], mc * 96, mr * 96, 96, 96, b.x + 4, b.y + 30, 136, 136);
+    }
+    ctx.drawImage(img[`characters/${h.sheet}`], col * 96, r * 96, 96, 96, b.x + b.w / 2 - (mate ? 40 : 72), b.y + 22, 144, 144);
+    text(`◀  ${h.name}${mate ? ' & ' + mate.name : ''}  ▶`, b.x + b.w / 2, b.y + 172, { size: mate ? 19 : 24, color: lit ? '#ffd76a' : '#fff' });
     text(`v${VERSION}`, 1266, 928, { size: 16, align: 'right', color: '#ddd' });
     drawCursor();
   },
