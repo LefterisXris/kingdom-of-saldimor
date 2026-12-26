@@ -7,7 +7,7 @@
 (() => {
 'use strict';
 
-const VERSION = '1.1';
+const VERSION = '1.2';
 const W = 1280, H = 960, TILE = 64, STEP = 1000 / 60;
 const LEFT = -1, RIGHT = 1;
 const canvas = document.getElementById('game');
@@ -68,8 +68,32 @@ function loadImages() {
 // ---------------------------------------------------------------- Ήχος
 const audio = { cur: null, curName: null, fading: false, fadeId: 0, cache: {}, ctx: null };
 
+// Το Safari σε iPhone/iPad δεν παίζει πάντα Ogg Vorbis: εκεί φορτώνουμε τα ίδια αρχεία σε MP3.
+const AUDIO_EXT = new Audio().canPlayType('audio/ogg; codecs="vorbis"') ? 'ogg' : 'mp3';
+const SOUNDS = [
+  ...range(1, 5).map(i => `Level ${i} Sound`), 'Main_Menu_Music', 'creditsMusic', 'readingMusic', 'readingMusic2', 'readingMusic3',
+  'error', 'flameDeath', 'footsteps', 'gainSound', 'leafs', 'optionsClick', 'spikeSlash', 'swordClick', 'swordOver', 'waterSplash',
+];
 function snd(name) {
-  return audio.cache[name] || (audio.cache[name] = new Audio(encodeURI(`assets/sounds/${name}.ogg`)));
+  return audio.cache[name] || (audio.cache[name] = new Audio(encodeURI(`assets/sounds/${name}.${AUDIO_EXT}`)));
+}
+// Στα κινητά κάθε ήχος πρέπει να ξεκινήσει μία φορά μέσα σε άγγιγμα του χρήστη για να επιτρέπεται αργότερα.
+let audioUnlocked = false;
+function unlockAudio() {
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+  for (const name of SOUNDS) {
+    const a = snd(name);
+    if (a === audio.cur) continue;
+    a.muted = true;
+    const started = a.play();
+    const done = () => { if (a !== audio.cur) { a.pause(); a.currentTime = 0; } a.muted = false; };
+    if (started) started.then(done, () => { a.muted = false; }); else done();
+  }
+  try {
+    audio.ctx = audio.ctx || new (window.AudioContext || window.webkitAudioContext)();
+    audio.ctx.resume();
+  } catch (e) { /* χωρίς Web Audio */ }
 }
 function sfx(name, vol = 1) {
   const a = snd(name);
@@ -169,10 +193,16 @@ addEventListener('keydown', e => {
   if (keyCapture) { if (!e.repeat) keyCapture(k); return; }
   if (!e.repeat) keysPressed.add(k);
   keys.add(k);
-  if (k === 'KeyF' && !isBound('KeyF')) {
-    (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
-  }
+  if (k === 'KeyF' && !isBound('KeyF')) toggleFullscreen();
 });
+function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) { document.exitFullscreen(); return; }
+    document.documentElement.requestFullscreen()
+      .then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape'))
+      .catch(() => {});
+  } catch (e) { /* δεν υποστηρίζεται */ }
+}
 addEventListener('keyup', e => keys.delete(keyName(e)));
 addEventListener('blur', () => keys.clear());
 
@@ -180,40 +210,55 @@ function toCanvas(clientX, clientY) {
   const r = canvas.getBoundingClientRect();
   return { x: (clientX - r.left) * W / r.width, y: (clientY - r.top) * H / r.height };
 }
-addEventListener('mousemove', e => Object.assign(mouse, toCanvas(e.clientX, e.clientY)));
+addEventListener('mousemove', e => {
+  if (performance.now() - lastTouch > 1000) setTouchMode(false);
+  Object.assign(mouse, toCanvas(e.clientX, e.clientY));
+});
 addEventListener('mousedown', e => {
   Object.assign(mouse, toCanvas(e.clientX, e.clientY));
   if (e.button === 0) mouse.pressed = true;
 });
 
-// Κουμπιά αφής (εμφανίζονται μόνο αφού αγγίξει κάποιος την οθόνη).
-const TOUCH_BUTTONS = [
-  { a: 'left', x: 110, y: 850, r: 72, label: '◀' }, { a: 'right', x: 290, y: 850, r: 72, label: '▶' },
-  { a: 'run', x: 200, y: 690, r: 54, label: 'RUN' },
-  { a: 'jump', x: 1170, y: 850, r: 72, label: '▲' }, { a: 'attack', x: 1000, y: 850, r: 72, label: '⚔' },
-  { a: 'crouch', x: 1170, y: 680, r: 56, label: '▼' }, { a: 'spear', x: 1000, y: 680, r: 56, label: '➹' },
-  { a: 'pause', x: 1225, y: 190, r: 40, label: 'II' },
-];
-function touchButtonAt(pt) {
-  return TOUCH_BUTTONS.find(b => Math.hypot(pt.x - b.x, pt.y - b.y) <= b.r * 1.2);
+// Αφή: τα κουμπιά είναι στοιχεία HTML έξω από τον καμβά (βλ. index.html), ώστε να μην κρύβουν το παιχνίδι.
+const padEl = document.getElementById('pad'), fsButton = document.getElementById('fs');
+let lastTouch = -1e9;
+if (!document.fullscreenEnabled) fsButton.style.display = 'none';
+function setTouchMode(on) {
+  if (touch.active === on) return;
+  touch.active = on;
+  document.body.classList.toggle('touch', on);
+}
+function touchTarget(t) {
+  const el = document.elementFromPoint(t.clientX, t.clientY);
+  return { el, action: el && el.dataset ? el.dataset.a : undefined };
 }
 function onTouch(e) {
   e.preventDefault();
-  touch.active = true;
+  lastTouch = performance.now();
+  setTouchMode(true);
   touch.held = {};
   for (const t of e.touches) {
-    const b = touchButtonAt(toCanvas(t.clientX, t.clientY));
-    if (b) touch.held[b.a] = true;
+    const { action } = touchTarget(t);
+    if (action) touch.held[action] = true;
   }
+  const first = e.changedTouches[0], { el, action } = touchTarget(first);
   if (e.type === 'touchstart') {
-    const pt = toCanvas(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
-    Object.assign(mouse, pt);
-    mouse.pressed = true;
-    const b = touchButtonAt(pt);
-    if (b && b.a === 'run') touch.runLock = !touch.runLock;
+    if (action === 'run') touch.runLock = !touch.runLock;
+    if (!action && el !== fsButton) {
+      Object.assign(mouse, toCanvas(first.clientX, first.clientY));
+      mouse.pressed = true;
+    }
+  } else if (e.type === 'touchend') {
+    unlockAudio();
+    if (el === fsButton) toggleFullscreen();
+  }
+  for (const b of padEl.children) {
+    const a = b.dataset.a;
+    b.classList.toggle('on', !!touch.held[a] || (a === 'run' && touch.runLock));
   }
 }
-for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) canvas.addEventListener(type, onTouch, { passive: false });
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) document.addEventListener(type, onTouch, { passive: false });
+if (window.matchMedia && matchMedia('(pointer: coarse)').matches) setTouchMode(true);
 
 // Χειριστήριο: μοχλός/D-pad κίνηση, A άλμα, X επίθεση, Y σκύψιμο, B δόρυ, RB τρέξιμο, Start παύση.
 function pollVirtual() {
@@ -248,10 +293,12 @@ function keyLabel(k) {
   if (k.startsWith('Digit')) return k.slice(5);
   return k.replace('Numpad', 'Num ').toUpperCase();
 }
-const bindLabel = a => (settings.keys[a].length ? keyLabel(settings.keys[a][0]) : '?');
+const TOUCH_LABELS = { left: '◀', right: '▶', jump: '▲', crouch: '▼', run: 'RUN', attack: '⚔', spear: '➹' };
+const bindLabel = a => (touch.active ? TOUCH_LABELS[a] : settings.keys[a].length ? keyLabel(settings.keys[a][0]) : '?');
 
 // ---------------------------------------------------------------- Οθόνες / μεταβάσεις
 let state = null, transition = null, clock = 0;
+let ui = 1;   // συντελεστής μεγέθυνσης κειμένων όταν ο καμβάς εμφανίζεται μικρός (κινητά)
 const states = {};
 
 function go(name, outMs = 500, arg) {
@@ -275,11 +322,23 @@ function text(str, x, y, { size = 22, align = 'center', color = '#fff' } = {}) {
 // Κουμπί κειμένου στο κέντρο cx. Η hot() ελέγχει αν ο δείκτης είναι πάνω του.
 function hot(label, cx, y, size = 30) {
   ctx.font = `bold ${size}px ${FONT}`;
-  const w = ctx.measureText(label).width / 2 + 16;
-  return mouse.x >= cx - w && mouse.x <= cx + w && mouse.y >= y - 8 && mouse.y <= y + size + 10;
+  const pad = touch.active ? 14 : 0, w = ctx.measureText(label).width / 2 + 16 + pad;
+  return mouse.x >= cx - w && mouse.x <= cx + w && mouse.y >= y - 8 - pad && mouse.y <= y + size + 10 + pad;
+}
+// Σπάει μεγάλο κείμενο σε γραμμές που χωρούν σε πλάτος maxW.
+function wrap(str, maxW, size) {
+  ctx.font = `bold ${size}px ${FONT}`;
+  const lines = [];
+  let line = '';
+  for (const word of str.split(' ')) {
+    const next = line ? line + ' ' + word : word;
+    if (line && ctx.measureText(next).width > maxW) { lines.push(line); line = word; } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 function button(label, cx, y, size = 30) {
-  text(label, cx, y, { size, color: hot(label, cx, y, size) ? '#ffd76a' : '#fff' });
+  text(label, cx, y, { size, color: !touch.active && hot(label, cx, y, size) ? '#ffd76a' : '#fff' });
 }
 // Το γάντι σχεδιάζεται αναποδογυρισμένο ώστε να δείχνει πάνω-αριστερά, με την άκρη του δαχτύλου στο σημείο του κλικ.
 const CURSOR_TIP = { x: 2, y: 8 };
@@ -299,7 +358,8 @@ function drawCursor() {
   ctx.drawImage(cursorImage, Math.round(mouse.x - CURSOR_TIP.x), Math.round(mouse.y - CURSOR_TIP.y));
 }
 function over(image, x, y) {
-  return mouse.x >= x && mouse.x <= x + image.width && mouse.y >= y && mouse.y <= y + image.height;
+  const pad = touch.active ? 14 : 0;   // μεγαλύτερος στόχος για το δάχτυλο
+  return mouse.x >= x - pad && mouse.x <= x + image.width + pad && mouse.y >= y - pad && mouse.y <= y + image.height + pad;
 }
 function shade(alpha) {
   ctx.fillStyle = `rgba(0,0,0,${alpha})`;
@@ -1011,24 +1071,6 @@ function drawGate(level, off) {
   if (!open) text(`Defeat ${level.cfg.goal - level.killed} more`, x, top + 62, { size: 18, color: '#ddd' });
 }
 
-function drawTouchButtons() {
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'center';
-  for (const b of TOUCH_BUTTONS) {
-    const on = touch.held[b.a] || (b.a === 'run' && touch.runLock);
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-    ctx.fillStyle = on ? 'rgba(255,215,106,0.45)' : 'rgba(0,0,0,0.3)';
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-    ctx.stroke();
-    ctx.font = `bold ${b.label.length > 2 ? 22 : b.r * 0.7}px ${FONT}`;
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.fillText(b.label, b.x, b.y + 2);
-  }
-}
-
 function renderLevel(level) {
   const off = level.xOffset(), bg = level.background, p = level.player;
   const factor = -(bg.width - W) / (level.w * TILE - W);
@@ -1105,15 +1147,14 @@ function renderLevel(level) {
     text('King Valador', 960, 54, { size: 20, color: '#ffd76a' });
   } else {
     const met = level.killed >= level.cfg.goal;
-    text(`Defeated  ${level.killed} / ${level.cfg.goal}`, 14, 132, { size: 24, align: 'left', color: met ? '#ffd76a' : '#fff' });
+    text(`Defeated  ${level.killed} / ${level.cfg.goal}`, 14, 132, { size: 24 * Math.min(ui, 1.5), align: 'left', color: met ? '#ffd76a' : '#fff' });
   }
-  if (touch.active) drawTouchButtons();
 }
 
 // Το tutorial της 1ης πίστας· κάθε μάθημα ολοκληρώνεται μόλις ο παίκτης κάνει την κίνηση.
 const LESSONS = [
   [() => `Press ${bindLabel('left')} / ${bindLabel('right')} to MOVE.`, p => p.moving],
-  [() => `Hold ${bindLabel('run')} while moving to RUN.`, p => p.running],
+  [() => (touch.active ? 'Tap RUN, then move, to RUN.' : `Hold ${bindLabel('run')} while moving to RUN.`), p => p.running],
   [() => `Press ${bindLabel('jump')} to JUMP.`, p => !p.onGround],
   [() => `Press ${bindLabel('attack')} to ATTACK.`, p => p.swing > 0],
   [() => `Hold ${bindLabel('crouch')} to CROUCH. Enemies looking away cannot see you.`, p => p.crouching],
@@ -1136,8 +1177,21 @@ function levelMessage(level) {
 }
 
 // ---------------------------------------------------------------- Οθόνη πίστας
-const PAUSE_MENU = [['Resume', 400], ['Restart level', 460], ['Main menu', 520]];
-const OVER_MENU = [['Try again', 480], ['Main menu', 540]];
+const PAUSE_MENU = { title: 'Paused', titleSize: 64, color: '#fff', items: ['Resume', 'Restart level', 'Main menu'], hint: 'ESC — resume     R — restart     Q — main menu' };
+const OVER_MENU = { title: 'You have fallen', titleSize: 72, color: '#c8102e', items: ['Try again', 'Main menu'], hint: 'ENTER — try again     ESC — main menu' };
+// Θέσεις των επιλογών ενός μενού πάνω από την πίστα, προσαρμοσμένες στο μέγεθος της οθόνης.
+function overlayLayout(menu) {
+  const s = Math.min(ui, 1.5), size = 30 * s, y0 = 280 + menu.titleSize * s + 50;
+  return { s, size, items: menu.items.map((label, i) => ({ label, y: y0 + i * 62 * s })), hintY: y0 + menu.items.length * 62 * s + 30 };
+}
+function drawOverlay(menu, alpha) {
+  const lay = overlayLayout(menu);
+  shade(alpha);
+  text(menu.title, 640, 280, { size: menu.titleSize * lay.s, color: menu.color });
+  for (const it of lay.items) button(it.label, 640, it.y, lay.size);
+  if (!touch.active) text(menu.hint, 640, lay.hintY, { size: 18, color: '#aaa' });
+  drawCursor();
+}
 
 states.level = {
   enter(n) {
@@ -1155,9 +1209,9 @@ states.level = {
     const level = this.level, p = level.player;
     const pauseKey = keyHit('Escape') || actPressed('pause');
     if (level.over || level.paused) {
-      const menu = level.over ? OVER_MENU : PAUSE_MENU;
-      const clicked = mouse.pressed && menu.find(([label, y]) => hot(label, 640, y));
-      if (clicked) this.choose(clicked[0]);
+      const lay = overlayLayout(level.over ? OVER_MENU : PAUSE_MENU);
+      const clicked = mouse.pressed && lay.items.find(it => hot(it.label, 640, it.y, lay.size));
+      if (clicked) this.choose(clicked.label);
       else if (level.over) {
         if (keyHit('Enter') || actPressed('pause')) this.choose('Try again');
         else if (keyHit('Escape')) this.choose('Main menu');
@@ -1187,21 +1241,15 @@ states.level = {
   render() {
     const level = this.level;
     renderLevel(level);
-    levelMessage(level).forEach((line, i) => text(line, 640, 6 + i * 34));
-    if (level.toast) text(level.toast.text, 640, 120, { size: 30, color: '#ffe08a' });
-    if (level.over) {
-      shade(0.65);
-      text('You have fallen', 640, 340, { size: 72, color: '#c8102e' });
-      for (const [label, y] of OVER_MENU) button(label, 640, y);
-      text('ENTER — try again     ESC — main menu', 640, 620, { size: 18, color: '#aaa' });
-      drawCursor();
-    } else if (level.paused) {
-      shade(0.6);
-      text('Paused', 640, 280, { size: 64 });
-      for (const [label, y] of PAUSE_MENU) button(label, 640, y);
-      text('ESC — resume     R — restart     Q — main menu', 640, 610, { size: 18, color: '#aaa' });
-      drawCursor();
+    // Σε μικρή οθόνη τα μηνύματα μεγαλώνουν, αναδιπλώνονται και κατεβαίνουν κάτω από το HUD.
+    const big = ui > 1, size = 22 * ui;
+    let y = big ? 132 + 40 * Math.min(ui, 1.5) : 6;
+    for (const message of levelMessage(level)) {
+      for (const line of wrap(message, big ? 1180 : 1e9, size)) { text(line, 640, y, { size }); y += size * 1.3 + (big ? 0 : 5); }
     }
+    if (level.toast) text(level.toast.text, 640, big ? Math.max(y + 20, 330) : 120, { size: 30 * Math.min(ui, 1.5), color: '#ffe08a' });
+    if (level.over) drawOverlay(OVER_MENU, 0.65);
+    else if (level.paused) drawOverlay(PAUSE_MENU, 0.6);
   },
 };
 
@@ -1426,8 +1474,8 @@ states.start = {
   render() {
     ctx.drawImage(img['backgrounds/menubg'], 0, 0);
     shade(0.55);
-    text('Click to begin', 640, 620, { size: 48 });
-    text('F — fullscreen', 640, 690, { size: 20, color: '#ccc' });
+    text(touch.active ? 'Tap to begin' : 'Click to begin', 640, 620, { size: 48 * Math.min(ui, 1.5) });
+    if (!touch.active) text('F — fullscreen', 640, 690, { size: 20, color: '#ccc' });
     drawCursor();
   },
 };
@@ -1456,6 +1504,9 @@ function tick(dt) {
 }
 
 function render() {
+  ui = Math.max(1, Math.min(1.9, 760 / (canvas.clientWidth || W)));
+  const level = state === states.level && !transition ? state.level : null;
+  document.body.classList.toggle('playing', !!level && !level.paused && !level.over);
   if (!state) {
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
