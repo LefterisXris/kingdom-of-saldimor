@@ -1,16 +1,42 @@
 /*
- * Kingdom Of Saldimor — HTML5 έκδοση.
- * Πιστή μεταφορά του αρχικού Java/Slick2D παιχνιδιού σε Canvas 2D, χωρίς βιβλιοθήκες.
- * Η λογική τρέχει σε σταθερό βήμα 60Hz, ώστε οι μετρητές ανά frame του πρωτοτύπου
- * (ζημιά, cooldowns) να συμπεριφέρονται ίδια σε κάθε οθόνη.
+ * Kingdom Of Saldimor — HTML5 έκδοση 1.1
+ * Canvas 2D, χωρίς βιβλιοθήκες. Η λογική τρέχει σε σταθερό βήμα 60Hz.
+ * Η φυσική είναι μεταφορά του αρχικού Java/Slick2D παιχνιδιού· η μάχη, η νοημοσύνη
+ * των εχθρών και ο αρχηγός έχουν ξανασχεδιαστεί στην 1.1.
  */
 (() => {
 'use strict';
 
+const VERSION = '1.1';
 const W = 1280, H = 960, TILE = 64, STEP = 1000 / 60;
 const LEFT = -1, RIGHT = 1;
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
+
+function range(a, b) { const r = []; for (let i = a; i <= b; i++) r.push(i); return r; }
+const sign = v => (v > 0 ? 1 : v < 0 ? -1 : 0);
+
+// ---------------------------------------------------------------- Αποθήκευση
+function load(key, fallback) {
+  try { const v = JSON.parse(localStorage.getItem(key)); return v === null ? fallback : v; } catch (e) { return fallback; }
+}
+function store(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* χωρίς αποθήκευση */ }
+}
+
+const DEFAULT_KEYS = {
+  left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'], jump: ['ArrowUp', 'KeyW', 'Space'],
+  crouch: ['ArrowDown', 'KeyS'], run: ['Shift'], attack: ['KeyZ', 'KeyJ'], spear: ['KeyX', 'KeyK'],
+};
+const defaultKeys = () => JSON.parse(JSON.stringify(DEFAULT_KEYS));
+const settings = Object.assign({ music: 1, sfx: 1, small: false, keys: defaultKeys() }, load('saldimor.settings', {}));
+for (const a of Object.keys(DEFAULT_KEYS)) if (!Array.isArray(settings.keys[a])) settings.keys[a] = DEFAULT_KEYS[a].slice();
+const saveSettings = () => store('saldimor.settings', settings);
+canvas.classList.toggle('small', settings.small);
+
+const game = { level: 1, chosen: 1 };   // level = μέγιστη ξεκλειδωμένη πίστα, chosen = τρέχουσα
+game.level = Math.min(5, Math.max(1, parseInt(load('saldimor.level', 1), 10) || 1));
+function saveGame(level) { game.level = level; store('saldimor.level', level); }
 
 // ---------------------------------------------------------------- Assets
 const IMAGES = [
@@ -30,8 +56,6 @@ const IMAGES = [
 const img = {};
 let loaded = 0;
 
-function range(a, b) { const r = []; for (let i = a; i <= b; i++) r.push(i); return r; }
-
 function loadImages() {
   return Promise.all(IMAGES.map(name => new Promise(resolve => {
     const im = new Image();
@@ -42,14 +66,14 @@ function loadImages() {
 }
 
 // ---------------------------------------------------------------- Ήχος
-const audio = { musicVol: 1, sfxVol: 1, cur: null, curName: null, fading: false, fadeId: 0, cache: {} };
+const audio = { cur: null, curName: null, fading: false, fadeId: 0, cache: {}, ctx: null };
 
 function snd(name) {
   return audio.cache[name] || (audio.cache[name] = new Audio(encodeURI(`assets/sounds/${name}.ogg`)));
 }
 function sfx(name, vol = 1) {
   const a = snd(name);
-  a.volume = Math.max(0, Math.min(1, vol * audio.sfxVol));
+  a.volume = Math.max(0, Math.min(1, vol * settings.sfx));
   a.currentTime = 0;
   a.play().catch(() => {});
 }
@@ -57,6 +81,48 @@ function sfxPlaying(name) {
   const a = audio.cache[name];
   return !!a && !a.paused && !a.ended;
 }
+// Μικρά συνθετικά εφέ (χτύπημα, πόνος, προειδοποίηση) χωρίς επιπλέον αρχεία.
+function tone({ f = 440, to = f, dur = 0.12, type = 'square', vol = 0.15, noise = false }) {
+  if (settings.sfx <= 0) return;
+  try {
+    const ac = audio.ctx || (audio.ctx = new (window.AudioContext || window.webkitAudioContext)());
+    const t = ac.currentTime, gain = ac.createGain();
+    gain.gain.setValueAtTime(vol * settings.sfx, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    gain.connect(ac.destination);
+    let src;
+    if (noise) {
+      const buf = ac.createBuffer(1, Math.ceil(ac.sampleRate * dur), ac.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      src = ac.createBufferSource();
+      src.buffer = buf;
+      const filter = ac.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(f, t);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, to), t + dur);
+      src.connect(filter);
+      filter.connect(gain);
+    } else {
+      src = ac.createOscillator();
+      src.type = type;
+      src.frequency.setValueAtTime(f, t);
+      src.frequency.exponentialRampToValueAtTime(Math.max(20, to), t + dur);
+      src.connect(gain);
+    }
+    src.start(t);
+    src.stop(t + dur);
+  } catch (e) { /* χωρίς Web Audio */ }
+}
+const FX = {
+  swing: () => tone({ noise: true, f: 5000, to: 900, dur: 0.09, vol: 0.12 }),
+  hit: () => { sfx('swordClick', 0.5); tone({ f: 180, to: 70, dur: 0.1, type: 'triangle', vol: 0.3 }); },
+  kill: () => sfx('spikeSlash', 0.45),
+  hurt: () => { tone({ f: 260, to: 70, dur: 0.28, type: 'sawtooth', vol: 0.2 }); tone({ noise: true, f: 900, to: 150, dur: 0.18, vol: 0.25 }); },
+  alert: () => tone({ f: 880, to: 1320, dur: 0.09, vol: 0.07 }),
+  warn: () => tone({ f: 140, to: 320, dur: 0.35, type: 'sawtooth', vol: 0.14 }),
+  thud: () => { tone({ noise: true, f: 500, to: 60, dur: 0.4, vol: 0.5 }); tone({ f: 90, to: 35, dur: 0.4, type: 'sine', vol: 0.4 }); },
+};
+
 function stopMusic() {
   clearInterval(audio.fadeId);
   audio.fading = false;
@@ -68,7 +134,7 @@ function music(name) {
   stopMusic();
   const a = snd(name);
   a.loop = true;
-  a.volume = audio.musicVol;
+  a.volume = settings.music;
   a.currentTime = 0;
   a.play().catch(() => {});
   audio.cur = a;
@@ -84,59 +150,107 @@ function fadeMusic(ms) {
   }, 50);
 }
 function setMusicVolume(v) {
-  audio.musicVol = v;
+  settings.music = v;
   if (audio.cur && !audio.fading) audio.cur.volume = v;
 }
 
 // ---------------------------------------------------------------- Είσοδος
 const keys = new Set(), keysPressed = new Set();
-let pad = {}, padPrev = {};
-const mouse = { x: 0, y: 0, down: false, pressed: false };
+const mouse = { x: 0, y: 0, pressed: false };
+const virt = { cur: {}, prev: {} };          // εικονικά πλήκτρα από χειριστήριο και αφή
+const touch = { active: false, held: {}, runLock: false };
+let keyCapture = null;                       // callback όταν περιμένουμε πλήκτρο για αλλαγή αντιστοίχισης
 
 function keyName(e) { return e.code.startsWith('Shift') ? 'Shift' : e.code; }
+const isBound = k => Object.values(settings.keys).some(list => list.includes(k));
 addEventListener('keydown', e => {
   const k = keyName(e);
-  if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
+  if (k.startsWith('Arrow') || k === 'Space' || k === 'Tab') e.preventDefault();
+  if (keyCapture) { if (!e.repeat) keyCapture(k); return; }
   if (!e.repeat) keysPressed.add(k);
   keys.add(k);
-  if (k === 'KeyF') (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+  if (k === 'KeyF' && !isBound('KeyF')) {
+    (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+  }
 });
 addEventListener('keyup', e => keys.delete(keyName(e)));
 addEventListener('blur', () => keys.clear());
-function moveMouse(e) {
+
+function toCanvas(clientX, clientY) {
   const r = canvas.getBoundingClientRect();
-  mouse.x = (e.clientX - r.left) * W / r.width;
-  mouse.y = (e.clientY - r.top) * H / r.height;
+  return { x: (clientX - r.left) * W / r.width, y: (clientY - r.top) * H / r.height };
 }
-addEventListener('mousemove', moveMouse);
-addEventListener('mousedown', e => { moveMouse(e); if (e.button === 0) mouse.down = mouse.pressed = true; });
-addEventListener('mouseup', e => { if (e.button === 0) mouse.down = false; });
+addEventListener('mousemove', e => Object.assign(mouse, toCanvas(e.clientX, e.clientY)));
+addEventListener('mousedown', e => {
+  Object.assign(mouse, toCanvas(e.clientX, e.clientY));
+  if (e.button === 0) mouse.pressed = true;
+});
 
-// Χειριστήριο: αριστερός μοχλός/D-pad κίνηση, A άλμα, X επίθεση, Y σκύψιμο, B stealth, RB τρέξιμο.
-function pollGamepad() {
-  padPrev = pad;
-  pad = {};
+// Κουμπιά αφής (εμφανίζονται μόνο αφού αγγίξει κάποιος την οθόνη).
+const TOUCH_BUTTONS = [
+  { a: 'left', x: 110, y: 850, r: 72, label: '◀' }, { a: 'right', x: 290, y: 850, r: 72, label: '▶' },
+  { a: 'run', x: 200, y: 690, r: 54, label: 'RUN' },
+  { a: 'jump', x: 1170, y: 850, r: 72, label: '▲' }, { a: 'attack', x: 1000, y: 850, r: 72, label: '⚔' },
+  { a: 'crouch', x: 1170, y: 680, r: 56, label: '▼' }, { a: 'spear', x: 1000, y: 680, r: 56, label: '➹' },
+  { a: 'pause', x: 1225, y: 190, r: 40, label: 'II' },
+];
+function touchButtonAt(pt) {
+  return TOUCH_BUTTONS.find(b => Math.hypot(pt.x - b.x, pt.y - b.y) <= b.r * 1.2);
+}
+function onTouch(e) {
+  e.preventDefault();
+  touch.active = true;
+  touch.held = {};
+  for (const t of e.touches) {
+    const b = touchButtonAt(toCanvas(t.clientX, t.clientY));
+    if (b) touch.held[b.a] = true;
+  }
+  if (e.type === 'touchstart') {
+    const pt = toCanvas(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
+    Object.assign(mouse, pt);
+    mouse.pressed = true;
+    const b = touchButtonAt(pt);
+    if (b && b.a === 'run') touch.runLock = !touch.runLock;
+  }
+}
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) canvas.addEventListener(type, onTouch, { passive: false });
+
+// Χειριστήριο: μοχλός/D-pad κίνηση, A άλμα, X επίθεση, Y σκύψιμο, B δόρυ, RB τρέξιμο, Start παύση.
+function pollVirtual() {
+  virt.prev = virt.cur;
+  const v = {};
   const gp = (navigator.getGamepads ? [...navigator.getGamepads()] : []).find(g => g && g.connected);
-  if (!gp) return;
-  const b = i => !!(gp.buttons[i] && gp.buttons[i].pressed);
-  const ax = gp.axes[0] || 0;
-  pad = {
-    ArrowLeft: ax < -0.4 || b(14), ArrowRight: ax > 0.4 || b(15),
-    ArrowUp: b(0), KeyZ: b(2), ArrowDown: b(3), KeyX: b(1), Shift: b(5),
-    Enter: b(9), Escape: b(8),
-  };
+  if (gp) {
+    const b = i => !!(gp.buttons[i] && gp.buttons[i].pressed);
+    const ax = gp.axes[0] || 0;
+    Object.assign(v, {
+      left: ax < -0.4 || b(14), right: ax > 0.4 || b(15), jump: b(0), attack: b(2),
+      crouch: b(3) || b(1), spear: b(1), run: b(5), pause: b(9), back: b(8),
+    });
+  }
+  if (touch.active) {
+    const h = touch.held;
+    for (const a of ['left', 'right', 'jump', 'attack', 'pause']) v[a] = v[a] || !!h[a];
+    v.spear = v.spear || !!h.spear;
+    v.crouch = v.crouch || !!h.crouch || !!h.spear;
+    v.run = v.run || touch.runLock;
+  }
+  virt.cur = v;
 }
-const down = k => keys.has(k) || !!pad[k];
-const pressed = k => keysPressed.has(k) || (!!pad[k] && !padPrev[k]);
+const act = a => (settings.keys[a] || []).some(k => keys.has(k)) || !!virt.cur[a];
+const actPressed = a => (settings.keys[a] || []).some(k => keysPressed.has(k)) || (!!virt.cur[a] && !virt.prev[a]);
+const keyHit = k => keysPressed.has(k);
 
-// ---------------------------------------------------------------- Κατάσταση παιχνιδιού
-const game = { level: 1, chosen: 1 };   // level = μέγιστη ξεκλειδωμένη πίστα, chosen = τρέχουσα
-try { game.level = Math.min(5, Math.max(1, parseInt(localStorage.getItem('saldimor.level'), 10) || 1)); } catch (e) { /* χωρίς αποθήκευση */ }
-function saveGame(level) {
-  game.level = level;
-  try { localStorage.setItem('saldimor.level', String(level)); } catch (e) { /* χωρίς αποθήκευση */ }
+function keyLabel(k) {
+  const arrows = { ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓' };
+  if (arrows[k]) return arrows[k];
+  if (k.startsWith('Key')) return k.slice(3);
+  if (k.startsWith('Digit')) return k.slice(5);
+  return k.replace('Numpad', 'Num ').toUpperCase();
 }
+const bindLabel = a => (settings.keys[a].length ? keyLabel(settings.keys[a][0]) : '?');
 
+// ---------------------------------------------------------------- Οθόνες / μεταβάσεις
 let state = null, transition = null, clock = 0;
 const states = {};
 
@@ -146,8 +260,9 @@ function go(name, outMs = 500, arg) {
 }
 
 // ---------------------------------------------------------------- Σχεδίαση
+const FONT = "Georgia, 'Times New Roman', serif";
 function text(str, x, y, { size = 22, align = 'center', color = '#fff' } = {}) {
-  ctx.font = `bold ${size}px Georgia, 'Times New Roman', serif`;
+  ctx.font = `bold ${size}px ${FONT}`;
   ctx.textAlign = align;
   ctx.textBaseline = 'top';
   ctx.lineJoin = 'round';
@@ -157,18 +272,48 @@ function text(str, x, y, { size = 22, align = 'center', color = '#fff' } = {}) {
   ctx.fillStyle = color;
   ctx.fillText(str, x, y);
 }
-function drawCursor() { ctx.drawImage(img['other/CursorB'], mouse.x, mouse.y); }
+// Κουμπί κειμένου στο κέντρο cx. Η hot() ελέγχει αν ο δείκτης είναι πάνω του.
+function hot(label, cx, y, size = 30) {
+  ctx.font = `bold ${size}px ${FONT}`;
+  const w = ctx.measureText(label).width / 2 + 16;
+  return mouse.x >= cx - w && mouse.x <= cx + w && mouse.y >= y - 8 && mouse.y <= y + size + 10;
+}
+function button(label, cx, y, size = 30) {
+  text(label, cx, y, { size, color: hot(label, cx, y, size) ? '#ffd76a' : '#fff' });
+}
+function drawCursor() { if (!touch.active) ctx.drawImage(img['other/CursorB'], mouse.x, mouse.y); }
 function over(image, x, y) {
   return mouse.x >= x && mouse.x <= x + image.width && mouse.y >= y && mouse.y <= y + image.height;
 }
-function sprite(sheet, [col, row], x, y, facing) {
+function shade(alpha) {
+  ctx.fillStyle = `rgba(0,0,0,${alpha})`;
+  ctx.fillRect(0, 0, W, H);
+}
+
+const fxCanvas = document.createElement('canvas');
+fxCanvas.width = fxCanvas.height = 96;
+const fxCtx = fxCanvas.getContext('2d');
+function sprite(sheet, [col, row], x, y, facing, tint) {
+  let src = sheet, sx = col * 96, sy = row * 96;
+  if (tint) {
+    fxCtx.globalCompositeOperation = 'source-over';
+    fxCtx.clearRect(0, 0, 96, 96);
+    fxCtx.drawImage(sheet, sx, sy, 96, 96, 0, 0, 96, 96);
+    fxCtx.globalCompositeOperation = 'source-atop';
+    fxCtx.fillStyle = tint;
+    fxCtx.fillRect(0, 0, 96, 96);
+    src = fxCanvas;
+    sx = sy = 0;
+  }
+  x = Math.round(x);
+  y = Math.round(y);
   if (facing === RIGHT) {
-    ctx.drawImage(sheet, col * 96, row * 96, 96, 96, x, y, 96, 96);
+    ctx.drawImage(src, sx, sy, 96, 96, x, y, 96, 96);
   } else {
     ctx.save();
     ctx.translate(x + 96, y);
     ctx.scale(-1, 1);
-    ctx.drawImage(sheet, col * 96, row * 96, 96, 96, 0, 0, 96, 96);
+    ctx.drawImage(src, sx, sy, 96, 96, 0, 0, 96, 96);
     ctx.restore();
   }
 }
@@ -177,35 +322,41 @@ const row = (col0, r, n) => range(col0, col0 + n - 1).map(c => [c, r]);
 
 // ---------------------------------------------------------------- Χαρακτήρες
 const PLAYER = {
-  sheet: 'Elmar', idle: row(3, 2, 3), walk: row(0, 8, 5), run: row(2, 4, 4),
+  idle: row(3, 2, 3), walk: row(0, 8, 5), run: row(2, 4, 4),
   attack: [2, 6], death: [4, 1], jump: [2, 3], fall: [0, 4], crouch: [0, 1], stealth: [2, 7],
 };
+// speed: ταχύτητα καταδίωξης, windup: χρόνος προειδοποίησης πριν το χτύπημα, cooldown: παύση ανάμεσα σε χτυπήματα.
 const ENEMIES = {
-  'Jungle Knight': { idle: row(0, 8, 3), walk: row(0, 6, 4), attack: [0, 1], death: [2, 2] },
-  'Port Knight': { idle: row(3, 7, 3), walk: row(0, 6, 4), attack: [0, 1], death: [1, 2] },
-  'Village Knight': { idle: row(1, 7, 3), walk: row(2, 5, 4), attack: [5, 1], death: [1, 1] },
-  'Kelfar': { idle: row(0, 8, 3), walk: row(0, 6, 4), attack: [1, 4], death: [1, 1] },
-  'Valador': { idle: row(2, 7, 3), walk: row(0, 6, 4), attack: [3, 4], death: [5, 1], tired: [1, 2] },
+  'Jungle Knight': { idle: row(0, 8, 3), walk: row(0, 6, 4), attack: [0, 1], death: [2, 2], lives: 2, speed: 0.20, windup: 420, cooldown: 700 },
+  'Port Knight': { idle: row(3, 7, 3), walk: row(0, 6, 4), attack: [0, 1], death: [1, 2], lives: 2, speed: 0.30, windup: 300, cooldown: 600 },
+  'Village Knight': { idle: row(1, 7, 3), walk: row(2, 5, 4), attack: [5, 1], death: [1, 1], lives: 3, speed: 0.22, windup: 400, cooldown: 700 },
+  'Kelfar': { idle: row(0, 8, 3), walk: row(0, 6, 4), attack: [1, 4], death: [1, 1], lives: 3, speed: 0.17, windup: 480, cooldown: 800 },
+  'Valador': { idle: row(2, 7, 3), walk: row(0, 6, 4), attack: [3, 4], death: [5, 1], tired: [1, 2], lives: 14 },
 };
+const PATROL_SPEED = 0.06, PATROL_RANGE = 160;
 
 function makeCharacter(x, y, facing, bx, bw) {
   return {
     x, y, vx: 0, vy: 0, bx, by: 32, bw, bh: 58, onGround: true, isCharacter: true, facing,
-    alive: true, moving: false, running: false, attacking: false, damaged: false,
-    lives: 3, damage: 0, maxWalk: 0.15, maxRun: 0.3,
+    alive: true, moving: false, running: false, attacking: false,
+    lives: 3, flash: 0, bloodT: 0, maxWalk: 0.15, maxRun: 0.3,
   };
 }
 function makePlayer() {
   return Object.assign(makeCharacter(100, 741, RIGHT, 31, 35), {
     isPlayer: true, lives: 5, spears: 5, crouching: false, stealthing: false,
+    swing: 0, swingCd: 0, thrust: 0, invuln: 0, hitSet: new Set(),
   });
 }
 function makeEnemy(type, x, y, facing) {
+  const def = ENEMIES[type];
   const e = Object.assign(makeCharacter(x, y, facing, 17, 48), {
-    type, def: ENEMIES[type], maxWalk: 0.4, vVision: 50, trapDead: false,
+    type, def, lives: def.lives, maxLives: def.lives, trapDead: false,
+    home: x, patrolDir: facing, pauseT: Math.random() * 1500, stuckT: 0,
+    alert: false, lostT: 0, stun: 0, windup: 0, cool: 0, strikeT: 0,
   });
   if (type === 'Valador') {
-    Object.assign(e, { boss: true, lives: 10, maxWalk: 0.6, tired: false, tiredTime: 0, faceChanges: 0, preFacing: 0 });
+    Object.assign(e, { boss: true, alert: true, mode: 'intro', timer: 1500, hitCd: 0, chargeCd: 2500, leapCd: 2000, quakeCd: 1500, chargeDir: LEFT, chargeT: 0, leapVx: 0 });
   }
   return e;
 }
@@ -225,12 +376,13 @@ function decelerate(c, dt) {
 function jump(c) { if (c.onGround) c.vy = -0.8; }
 
 // ---------------------------------------------------------------- Πίστα
+// enemies: πλήθος εχθρών, goal: πόσοι πρέπει να νικηθούν, length: σημείο τερματισμού σε pixels.
 const LEVEL_CFG = {
-  1: { walk: 'leafs', enemies: 20, goal: 12, length: 18833 },
-  2: { walk: 'footsteps', enemies: 25, goal: 17, length: 18960 },
-  3: { walk: 'leafs', enemies: 28, goal: 23, length: 19000 },
-  4: { walk: 'leafs', enemies: 50, goal: 50, length: 18960 },
-  5: { walk: 'leafs', enemies: 1, goal: 1, length: 1000 },
+  1: { walk: 'leafs', enemies: 20, goal: 8, length: 18833 },
+  2: { walk: 'footsteps', enemies: 25, goal: 12, length: 18960 },
+  3: { walk: 'leafs', enemies: 28, goal: 15, length: 19000 },
+  4: { walk: 'leafs', enemies: 50, goal: 30, length: 18960 },
+  5: { walk: 'leafs', enemies: 1, goal: 1, length: 0 },
 };
 const CHECKPOINT_EVERY = 3200;   // pixels ανάμεσα στα checkpoints
 
@@ -262,16 +414,20 @@ class Level {
         if (ENEMIES[type]) this.characters.push(makeEnemy(type, o.x, o.y, facing));
       }
     }
+    this.boss = this.characters.find(c => c.boss) || null;
     this.killed = 0;
-    this.enemyHud = 0;
     this.respawn = { x: 100, y: 734 };
     this.flags = [];
     this.nextCheckpoint = CHECKPOINT_EVERY;
     this.lastCheckpoint = this.w * TILE - 1500;
+    this.gate = n === 5 ? null : { x: this.cfg.length + 48, y: this.groundY(this.cfg.length + 48) };
     this.toast = null;
+    this.floaters = [];
+    this.shake = 0;
     this.over = false;
     this.done = false;
-    this.lessons = n === 1 ? [false, false, false, false, false, false] : null;
+    this.paused = false;
+    this.lessons = n === 1 ? LESSONS.map(() => false) : null;
   }
 
   tile(gid) {
@@ -294,12 +450,22 @@ class Level {
     return this.grid[r * this.w + c];
   }
 
+  // Ύψος (y) της επιφάνειας του εδάφους στη στήλη που περιέχει το x.
+  groundY(x) {
+    const c = Math.floor(x / TILE);
+    let r = this.h - 1;
+    while (r > 0 && this.type(c, r - 1)) r--;
+    return r * TILE;
+  }
+
   xOffset() {
     const maxX = this.w * TILE - 640, px = this.player.x;
     if (px < 640) return 0;
     if (px > maxX) return maxX - 640;
     return Math.trunc(px - 640);
   }
+
+  float(c, str, color = '#fff') { this.floaters.push({ x: c.x + 48, y: c.y + 10, text: str, color, t: 900 }); }
 }
 
 // ---------------------------------------------------------------- Φυσική (μεταφορά της Physics.java)
@@ -333,36 +499,28 @@ function groundType(level, o) {
 function trapped(level, c, type) {
   sfx({ water: 'waterSplash', spike: 'spikeSlash', fire: 'flameDeath' }[type]);
   if (c.isPlayer) {
-    // Επιστροφή στο τελευταίο checkpoint (στο πρωτότυπο: πάντα στην αρχή της πίστας).
     c.x = level.respawn.x;
     c.y = level.respawn.y;
     c.vx = c.vy = 0;
-    loseLife(level, c);
+    c.lives--;
+    c.invuln = 1500;
+    c.flash = 200;
+    if (c.lives <= 0) die(level, c);
   } else {
     c.trapDead = true;
     die(level, c);
   }
 }
-function loseLife(level, c) {
-  c.lives--;
-  if (c.lives === 0) die(level, c);
-}
-function hurt(level, c, limit) {
-  c.damage++;
-  c.damaged = true;
-  if (c.damage >= limit) {
-    c.damage = 0;
-    loseLife(level, c);
-  }
-}
 function die(level, c) {
   c.alive = false;
   c.moving = false;
-  c.damaged = false;
+  c.attacking = false;
   if (!c.isPlayer) {
-    level.player.damaged = false;
     level.killed++;
-    if (level.killed % 5 === 0) level.player.spears++;
+    if (level.killed % 5 === 0 && !c.boss) {
+      level.player.spears++;
+      level.float(level.player, '+1 spear', '#ffe08a');
+    }
   }
 }
 
@@ -412,13 +570,15 @@ function physics(level, dt) {
   for (const h of level.hearts) if (!h.gained) moveObject(level, h, dt);
 }
 
-// ---------------------------------------------------------------- Χειρισμός παίκτη (PlayerController.java)
-const ctrl = { canAttack: true, canStealth: true, aCooldown: 0, sCooldown: 0 };
+// ---------------------------------------------------------------- Χειρισμός παίκτη
+const SWING_MS = 180, SWING_CYCLE = 300, THRUST_MS = 220;
 
 function handleInput(level, dt) {
   const p = level.player;
   if (!p.alive) return;
-  const left = down('ArrowLeft'), right = down('ArrowRight'), shift = down('Shift');
+  for (const t of ['swing', 'swingCd', 'thrust', 'invuln']) p[t] = Math.max(0, p[t] - dt);
+
+  const left = act('left'), right = act('right'), run = act('run');
   const step = () => {
     const s = level.cfg.walk;
     if (!sfxPlaying(s) && p.onGround && !p.crouching) sfx(s);
@@ -427,125 +587,324 @@ function handleInput(level, dt) {
   else if (right) { accelerate(p, RIGHT, p.maxWalk, dt); step(); }
   else p.moving = false;
 
-  if ((left || right) && shift) { accelerate(p, left ? LEFT : RIGHT, p.maxRun, dt); p.running = true; }
+  if ((left || right) && run) { accelerate(p, left ? LEFT : RIGHT, p.maxRun, dt); p.running = true; }
   else {
     p.running = false;
     if (Math.abs(p.vx) > p.maxWalk) decelerate(p, dt);   // επιστροφή σε ταχύτητα περπατήματος
   }
 
-  if (down('KeyZ')) {
-    if (ctrl.canAttack) {
-      p.attacking = true;
-      ctrl.aCooldown += dt;
-      if (ctrl.aCooldown >= 100) { ctrl.canAttack = false; p.attacking = false; }
-    }
-  } else {
-    p.attacking = false;
-    ctrl.canAttack = true;
-    ctrl.aCooldown = 0;
+  if (act('jump')) jump(p);
+  p.crouching = act('crouch');
+
+  if (p.crouching && actPressed('spear') && p.thrust <= 0 && p.spears > 0) {
+    p.spears--;
+    p.thrust = THRUST_MS;
+    p.hitSet = new Set();
+    FX.swing();
+  } else if (actPressed('attack') && p.swingCd <= 0 && p.thrust <= 0) {
+    p.swing = SWING_MS;
+    p.swingCd = SWING_CYCLE;
+    p.hitSet = new Set();
+    FX.swing();
   }
+  p.attacking = p.swing > 0;
+  p.stealthing = p.thrust > 0;
+}
 
-  if (down('ArrowUp')) jump(p);
+// ---------------------------------------------------------------- Μάχη
+function hurtPlayer(level, dir) {
+  const p = level.player;
+  if (!p.alive || p.invuln > 0) return;
+  p.lives--;
+  p.invuln = 1000;
+  p.flash = 200;
+  p.bloodT = 600;
+  p.vx = dir * 0.35;
+  if (p.onGround) p.vy = -0.3;
+  level.shake = 180;
+  FX.hurt();
+  if (p.lives <= 0) die(level, p);
+}
 
-  if (down('ArrowDown')) {
-    p.crouching = true;
-    if (down('KeyX')) {
-      if (ctrl.canStealth) {
-        if (ctrl.sCooldown === 0 && p.spears > 0) { p.stealthing = true; p.spears--; }
-        ctrl.sCooldown += dt;
-        if (ctrl.sCooldown >= 120) { ctrl.canStealth = false; p.stealthing = false; }
-      }
+function hitEnemy(level, e, dir, spear) {
+  if (e.boss) {
+    if (e.hitCd > 0) return;
+    e.hitCd = 400;
+    e.lives -= spear ? 3 : 1;
+  } else {
+    const unaware = !e.alert;
+    if (spear || unaware) {
+      e.lives = 0;
+      level.float(e, spear ? 'Spear kill!' : 'Backstab!', '#ffe08a');
     } else {
-      p.stealthing = false;
-      ctrl.canStealth = true;
-      ctrl.sCooldown = 0;
+      e.lives--;
     }
-  } else {
-    p.crouching = false;
+    e.stun = 320;
+    e.vx = dir * 0.3;
+    if (e.onGround) e.vy = -0.25;
+    e.alert = true;
+    e.lostT = 0;
+    e.windup = 0;
+    e.attacking = false;
+    e.facing = -dir;
+  }
+  e.flash = 140;
+  e.bloodT = 600;
+  FX.hit();
+  if (e.lives <= 0) {
+    FX.kill();
+    die(level, e);
+    if (e.boss) level.shake = 500;
   }
 }
 
-// ---------------------------------------------------------------- Νοημοσύνη εχθρών (Enemy.java / Valador.java)
-function spotted(e, p, dir, hVision) {
-  const dx = (p.x - e.x) * dir;
-  return dx >= 0 && dx <= hVision && p.y >= e.y - e.vVision && p.y <= e.y + e.vVision;
-}
-function touches(e, p) {
-  if (p.x >= e.x - 48 && p.x <= e.x + 48 && p.y >= e.y - 60 && p.y <= e.y + 60) {
-    if (p.facing === e.facing) e.facing = -p.facing;
-    return true;
+function resolvePlayerAttack(level) {
+  const p = level.player;
+  if (!p.alive || (p.swing <= 0 && p.thrust <= 0)) return;
+  const spear = p.thrust > 0, reach = spear ? 115 : 90;
+  for (const e of level.characters) {
+    if (e.isPlayer || !e.alive || p.hitSet.has(e)) continue;
+    const dx = (e.x - p.x) * p.facing;
+    if (dx >= -25 && dx <= reach && Math.abs(e.y - p.y) <= 60) {
+      p.hitSet.add(e);
+      hitEnemy(level, e, p.facing, spear);
+    }
   }
+}
+
+// ---------------------------------------------------------------- Νοημοσύνη εχθρών
+function probe(e, dir, ahead) {
+  const px = dir > 0 ? e.x + e.bx + e.bw + ahead : e.x + e.bx - ahead;
+  return { c: Math.floor(px / TILE), feetRow: Math.floor((e.y + e.by + e.bh + 2) / TILE) };
+}
+function wallAhead(level, e, dir) {
+  const { c } = probe(e, dir, 6);
+  const r0 = Math.floor((e.y + e.by) / TILE), r1 = Math.floor((e.y + e.by + e.bh - 2) / TILE);
+  for (let r = r0; r <= r1; r++) if (level.type(c, r)) return true;
   return false;
+}
+// Περιπολία: χρειάζεται στέρεο έδαφος ακριβώς μπροστά (δεν πηδάνε από άκρες).
+function floorAhead(level, e, dir) {
+  const { c, feetRow } = probe(e, dir, 10);
+  return level.type(c, feetRow) === 'solid';
+}
+// Καταδίωξη: επιτρέπεται πτώση, αρκεί να μην καταλήγει σε παγίδα.
+function dropSafe(level, e, dir) {
+  const { c, feetRow } = probe(e, dir, 12);
+  for (let r = feetRow; r < level.h; r++) {
+    const t = level.type(c, r);
+    if (t) return t === 'solid';
+  }
+  return true;
+}
+
+function canSee(e, p) {
+  if (!p.alive) return false;
+  const dx = p.x - e.x, dy = Math.abs(p.y - e.y);
+  if (e.alert) return Math.abs(dx) <= 520 && dy <= 400;
+  if (dy > 70) return false;
+  const inFront = dx * e.facing >= 0;
+  // Σκυμμένος παίκτης: φαίνεται μόνο από κοντά και μόνο από μπροστά.
+  const reach = inFront ? (p.crouching ? 130 : 330) : (p.crouching ? 0 : 80);
+  return Math.abs(dx) <= reach;
+}
+
+function patrol(level, e, dt) {
+  e.attacking = false;
+  if (!e.onGround) return;
+  if (e.pauseT > 0) { e.pauseT -= dt; e.moving = false; return; }
+  const dir = e.patrolDir;
+  const tooFar = (e.x - e.home) * dir > PATROL_RANGE;
+  e.stuckT = Math.abs(e.vx) < 0.01 && e.moving ? e.stuckT + dt : 0;
+  if (tooFar || e.stuckT > 250 || wallAhead(level, e, dir) || !floorAhead(level, e, dir)) {
+    e.patrolDir = -dir;
+    e.pauseT = 600 + Math.random() * 900;
+    e.stuckT = 0;
+    e.vx = 0;
+    e.moving = false;
+    return;
+  }
+  accelerate(e, dir, PATROL_SPEED, dt);
 }
 
 function enemyThink(level, e, dt) {
   const p = level.player;
   if (!e.alive) return;
-  // Σκυμμένος παίκτης δεν φαίνεται από εχθρό που κοιτάζει αλλού.
-  const vision = dir => (p.crouching && e.facing === -dir ? 0 : 300);
-  let dir = 0;
-  if (spotted(e, p, RIGHT, vision(RIGHT))) dir = RIGHT;
-  else if (spotted(e, p, LEFT, vision(LEFT))) dir = LEFT;
-  if (dir) {
-    e.vVision = 500;
-    accelerate(e, dir, e.maxWalk, dt);
-    level.enemyHud = Math.max(level.enemyHud, e.lives);
-  } else {
-    e.vVision = 50;
+  e.cool = Math.max(0, e.cool - dt);
+  e.strikeT = Math.max(0, e.strikeT - dt);
+  if (e.stun > 0) {
+    e.stun -= dt;
     e.moving = false;
+    return;
   }
-  if (touches(e, p)) {
+  if (canSee(e, p)) {
+    if (!e.alert) { e.alert = true; level.float(e, '!', '#ffd400'); FX.alert(); }
+    e.lostT = 0;
+  } else if (e.alert) {
+    e.lostT += dt;
+    if (e.lostT > 2000 || !p.alive) { e.alert = false; e.home = e.x; e.pauseT = 800; }
+  }
+  if (!e.alert) { patrol(level, e, dt); return; }
+
+  const dx = p.x - e.x, adx = Math.abs(dx), dy = Math.abs(p.y - e.y), dir = sign(dx) || e.facing;
+  if (e.windup > 0) {
+    // Προειδοποίηση πριν το χτύπημα: ο παίκτης προλαβαίνει να απομακρυνθεί ή να χτυπήσει πρώτος.
+    e.moving = false;
     e.attacking = true;
-    if (p.attacking) hurt(level, e, 5);
-    else if (p.stealthing) die(level, e);
-    else hurt(level, p, 20);
+    e.facing = dir;
+    e.windup -= dt;
+    if (e.windup <= 0) {
+      e.windup = 0;
+      e.cool = e.def.cooldown;
+      e.strikeT = 160;
+      FX.swing();
+      if (adx <= 72 && dy <= 60) hurtPlayer(level, dir);
+    }
+  } else if (adx <= 56 && dy <= 60) {
+    e.moving = false;
+    e.facing = dir;
+    if (e.cool <= 0) e.windup = e.def.windup;
+    e.attacking = e.strikeT > 0;
   } else {
-    e.attacking = false;
+    e.attacking = e.strikeT > 0;
+    if (!e.onGround || adx <= 20) { e.moving = false; return; }
+    if (wallAhead(level, e, dir) || !dropSafe(level, e, dir)) {
+      e.vx = 0;
+      e.moving = false;
+      e.facing = dir;
+    } else {
+      accelerate(e, dir, e.def.speed, dt);
+    }
   }
 }
 
+// Ο Valador: φάση 2 κάτω από τη μισή ζωή (πιο γρήγορος, πιο σύντομες προειδοποιήσεις).
 function bossThink(level, e, dt) {
   const p = level.player;
-  if (e.alive) {
-    e.vVision = 1000;
-    let dir = 0;
-    if (spotted(e, p, RIGHT, 2500)) dir = RIGHT;
-    else if (spotted(e, p, LEFT, 2500)) dir = LEFT;
-    if (dir) {
-      level.enemyHud = Math.max(level.enemyHud, e.lives);
-      if (!e.tired) {
-        if (e.preFacing === -dir) e.faceChanges++;
-        accelerate(e, dir, e.maxWalk, dt);
-        e.preFacing = dir;
-      }
-    }
-    if (!p.onGround && !e.tired) jump(e);
-    if (touches(e, p)) {
-      if (p.attacking) hurt(level, e, 30);
-      else if (!e.tired) { e.attacking = true; hurt(level, p, 30); }
-    } else {
+  if (!e.alive) return;
+  e.hitCd = Math.max(0, e.hitCd - dt);
+  e.chargeCd = Math.max(0, e.chargeCd - dt);
+  e.leapCd = Math.max(0, e.leapCd - dt);
+  e.quakeCd = Math.max(0, e.quakeCd - dt);
+  e.timer -= dt;
+  const fury = e.lives <= e.maxLives / 2;
+  const dx = p.x - e.x, adx = Math.abs(dx), dy = p.y - e.y, dir = sign(dx) || e.facing;
+  const enter = (mode, timer) => { e.mode = mode; e.timer = timer; };
+  const inContact = adx <= 54 && Math.abs(dy) <= 60;
+
+  switch (e.mode) {
+    case 'intro':
+      e.moving = false;
+      if (e.timer <= 0) enter('stalk', 0);
+      break;
+    case 'stalk':
       e.attacking = false;
-    }
-  }
-  // Μετά από 10 αλλαγές κατεύθυνσης κουράζεται για 3 δευτερόλεπτα.
-  if (e.faceChanges === 10) {
-    e.tiredTime += dt;
-    e.tired = true;
-    e.moving = false;
-    e.attacking = false;
-  }
-  if (e.tiredTime >= 3000) {
-    e.tiredTime = 0;
-    e.tired = false;
-    e.faceChanges = 0;
+      if (!p.alive) { e.moving = false; break; }
+      if (adx <= 95 && Math.abs(dy) <= 80) {
+        e.facing = dir;
+        e.moving = false;
+        FX.warn();
+        enter('slashWind', fury ? 380 : 520);
+      } else if (e.chargeCd <= 0 && adx > 300 && Math.abs(dy) <= 80 && e.onGround) {
+        e.chargeDir = dir;
+        e.facing = dir;
+        e.moving = false;
+        FX.warn();
+        enter('chargeWind', fury ? 550 : 800);
+      } else if (e.quakeCd <= 0 && e.onGround && dy < -100) {
+        // Ο παίκτης κρύβεται ψηλά: χτύπημα στο έδαφος που τραντάζει όλη την αρένα.
+        e.moving = false;
+        FX.warn();
+        enter('quakeWind', fury ? 600 : 850);
+      } else if (fury && e.leapCd <= 0 && e.onGround && adx > 160 && adx < 520 && Math.abs(dy) <= 80) {
+        e.vy = -0.8;
+        e.leapVx = Math.max(-0.5, Math.min(0.5, dx / 1000));
+        e.leapCd = fury ? 2600 : 3600;
+        FX.warn();
+        enter('leap', 150);
+      } else if (adx > 30) {
+        accelerate(e, dir, fury ? 0.24 : 0.18, dt);
+      } else {
+        e.moving = false;
+      }
+      break;
+    case 'slashWind':
+      e.moving = false;
+      if (e.timer <= 0) {
+        const fx = (p.x - e.x) * e.facing;
+        FX.swing();
+        if (fx >= -30 && fx <= 120 && Math.abs(dy) <= 70) hurtPlayer(level, e.facing);
+        enter('slash', 200);
+      }
+      break;
+    case 'slash':
+      e.attacking = true;
+      if (e.timer <= 0) enter('recover', fury ? 550 : 800);
+      break;
+    case 'recover':
+      e.attacking = false;
+      e.moving = false;
+      if (e.timer <= 0) enter('stalk', 0);
+      break;
+    case 'chargeWind':
+      e.moving = false;
+      if (e.timer <= 0) { e.chargeT = 0; enter('charge', 3500); }
+      break;
+    case 'charge':
+      // Ορμάει ευθεία μέχρι να βρει τοίχο· τότε ζαλίζεται και μένει ανοιχτός σε χτυπήματα.
+      e.chargeT += dt;
+      if (e.chargeT > 100 && e.vx === 0) {
+        level.shake = 350;
+        FX.thud();
+        e.moving = false;
+        e.attacking = false;
+        e.chargeCd = 3500;
+        enter('tired', 2200);
+        break;
+      }
+      e.vx = e.chargeDir * 0.65;
+      e.moving = true;
+      e.attacking = true;
+      e.facing = e.chargeDir;
+      if (inContact) hurtPlayer(level, e.chargeDir);
+      if (e.timer <= 0) { e.chargeCd = 3000; enter('recover', 600); }
+      break;
+    case 'leap':
+      e.vx = e.leapVx;
+      e.moving = true;
+      if (e.leapVx) e.facing = sign(e.leapVx);
+      if (e.timer <= 0 && e.onGround) {
+        level.shake = 200;
+        FX.thud();
+        if (adx <= 90 && Math.abs(dy) <= 60) hurtPlayer(level, dir);
+        e.vx = 0;
+        enter('recover', fury ? 450 : 650);
+      }
+      break;
+    case 'quakeWind':
+      // Αποφεύγεται μόνο αν ο παίκτης είναι στον αέρα τη στιγμή του χτυπήματος.
+      e.moving = false;
+      if (e.timer <= 0) {
+        level.shake = 450;
+        FX.thud();
+        if (p.onGround) hurtPlayer(level, dir);
+        e.quakeCd = fury ? 2200 : 3000;
+        enter('recover', 900);
+      }
+      break;
+    case 'tired':
+      e.moving = false;
+      if (e.timer <= 0) enter('stalk', 0);
+      break;
   }
 }
 
 function think(level, dt) {
   const p = level.player;
-  if (p.alive && p.onGround && p.running) p.stealthing = false;
-  level.enemyHud = 0;
+  resolvePlayerAttack(level);
   for (const c of level.characters) {
+    c.flash = Math.max(0, c.flash - dt);
+    c.bloodT = Math.max(0, c.bloodT - dt);
     if (c.isPlayer || c.trapDead) continue;
     if (c.boss) bossThink(level, c, dt); else enemyThink(level, c, dt);
   }
@@ -565,28 +924,29 @@ function think(level, dt) {
     sfx('gainSound');
   }
   if (level.toast && (level.toast.t -= dt) <= 0) level.toast = null;
+  level.shake = Math.max(0, level.shake - dt);
+  for (const f of level.floaters) f.t -= dt;
+  level.floaters = level.floaters.filter(f => f.t > 0);
 }
 
 // ---------------------------------------------------------------- Σχεδίαση πίστας
 function playerFrame(p) {
   if (!p.alive) return PLAYER.death;
+  if (p.thrust > 0) return PLAYER.stealth;
+  if (p.swing > 0) return PLAYER.attack;
   if (!p.onGround) return p.vy >= 0 ? PLAYER.fall : PLAYER.jump;
+  if (p.crouching) return PLAYER.crouch;
   if (p.running) return anim(PLAYER.run, 120);
-  const low = p.stealthing ? PLAYER.stealth : PLAYER.crouch;
-  if (p.moving) {
-    if (p.attacking) return PLAYER.attack;
-    return p.crouching ? low : anim(PLAYER.walk, 120);
-  }
-  if (p.crouching) return low;
-  return p.attacking ? PLAYER.attack : anim(PLAYER.idle, 300);
+  return p.moving ? anim(PLAYER.walk, 120) : anim(PLAYER.idle, 300);
 }
 function enemyFrame(e) {
   const d = e.def;
   if (!e.alive) return d.death;
-  if (e.tired) return d.tired;
-  if (e.attacking) return d.attack;
+  if (e.mode === 'tired' || e.mode === 'chargeWind') return d.tired;
+  if (e.attacking || e.mode === 'slashWind' || e.mode === 'quakeWind') return d.attack;
   return e.moving ? anim(d.walk, 120) : anim(d.idle, 300);
 }
+const telegraphing = e => e.alive && (e.windup > 0 || ['slashWind', 'chargeWind', 'quakeWind'].includes(e.mode));
 
 function drawFlag(x, y) {
   const px = x + 78, base = y + 91;
@@ -605,11 +965,49 @@ function drawFlag(x, y) {
   ctx.stroke();
 }
 
+function drawGate(level, off) {
+  const g = level.gate;
+  if (!g) return;
+  const x = g.x - off, top = g.y - 250;
+  if (x < -150 || x > W + 150) return;
+  const open = level.killed >= level.cfg.goal;
+  ctx.fillStyle = '#3b2a1a';
+  ctx.fillRect(x - 84, top, 8, 250);
+  ctx.fillRect(x + 76, top, 8, 250);
+  ctx.fillStyle = open ? '#c8102e' : '#5b5b5b';
+  ctx.strokeStyle = open ? '#ffd76a' : '#2c2c2c';
+  ctx.lineWidth = 3;
+  ctx.fillRect(x - 76, top + 8, 152, 44);
+  ctx.strokeRect(x - 76, top + 8, 152, 44);
+  text('FINISH', x, top + 16, { size: 26, color: open ? '#ffd76a' : '#bbb' });
+  if (!open) text(`Defeat ${level.cfg.goal - level.killed} more`, x, top + 62, { size: 18, color: '#ddd' });
+}
+
+function drawTouchButtons() {
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  for (const b of TOUCH_BUTTONS) {
+    const on = touch.held[b.a] || (b.a === 'run' && touch.runLock);
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.fillStyle = on ? 'rgba(255,215,106,0.45)' : 'rgba(0,0,0,0.3)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.stroke();
+    ctx.font = `bold ${b.label.length > 2 ? 22 : b.r * 0.7}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText(b.label, b.x, b.y + 2);
+  }
+}
+
 function renderLevel(level) {
-  const off = level.xOffset(), bg = level.background;
+  const off = level.xOffset(), bg = level.background, p = level.player;
   const factor = -(bg.width - W) / (level.w * TILE - W);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  if (level.shake > 0 && !level.paused) ctx.translate((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10);
   ctx.drawImage(bg, off * factor, 0);
   ctx.drawImage(bg, off * factor + bg.width, 0);
 
@@ -626,74 +1024,129 @@ function renderLevel(level) {
     }
   }
   if (level.n === 4) ctx.drawImage(img['characters/King'], 19000 - off, 752);
+  drawGate(level, off);
   for (const f of level.flags) drawFlag(f.x - off, f.y);
 
-  const blood = img[`blood/blood (${Math.floor(clock / 100) % 6 + 1})`];
-  for (const c of level.characters) {
+  // Πρώτα οι εχθροί, μετά ο παίκτης από πάνω.
+  for (const c of [...level.characters.slice(1), p]) {
     if (c.trapDead) continue;
-    const x = c.x - off;
+    let x = c.x - off;
     if (x < -96 || x > W) continue;
-    if (c.isPlayer) sprite(img['characters/Elmar'], playerFrame(c), x, c.y, c.facing);
-    else sprite(img[`characters/${c.type}`], enemyFrame(c), x, c.y, c.facing);
-    if (c.damaged) ctx.drawImage(blood, x + 20, c.y + 40);
+    let tint = c.flash > 0 ? 'rgba(255,255,255,0.8)' : null;
+    if (c.isPlayer) {
+      if (c.alive && c.invuln > 0 && Math.floor(clock / 80) % 2) continue;   // αναβοσβήνει όσο είναι άτρωτος
+      sprite(img['characters/Elmar'], playerFrame(c), x, c.y, c.facing, tint);
+    } else {
+      if (telegraphing(c)) {
+        if (!tint) tint = `rgba(255,40,40,${0.25 + 0.25 * Math.sin(clock / 40)})`;
+        if (c.mode === 'chargeWind') x += Math.sin(clock / 18) * 3;
+      }
+      sprite(img[`characters/${c.type}`], enemyFrame(c), x, c.y, c.facing, tint);
+      if (telegraphing(c)) text('!', x + 48, c.y - 22, { size: 38, color: '#ff3b3b' });
+      if (c.mode === 'tired') text('z z z', x + 48, c.y - 8, { size: 20, color: '#9fd3ff' });
+      if (c.alive && !c.boss && (c.alert || c.lives < c.maxLives)) {
+        const x0 = x + 48 - c.lives * 10;
+        for (let i = 0; i < c.lives; i++) ctx.drawImage(img['other/enemy heart'], x0 + i * 20, c.y + 6, 18, 18);
+      }
+    }
+    if (c.bloodT > 0) {
+      const frame = Math.min(6, Math.floor((600 - c.bloodT) / 100) + 1);
+      ctx.drawImage(img[`blood/blood (${frame})`], x + 20, c.y + 40);
+    }
   }
   for (const h of level.hearts) if (!h.gained) ctx.drawImage(img['other/heart'], h.x - off, h.y - 15);
+  for (const f of level.floaters) {
+    ctx.globalAlpha = Math.min(1, f.t / 300);
+    text(f.text, f.x - off, f.y - (900 - f.t) * 0.05, { size: f.text === '!' ? 40 : 22, color: f.color });
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
 
-  const p = level.player;
+  // HUD
   for (let i = 0; i < p.lives; i++) ctx.drawImage(img['other/heart'], i * 70, 0);
   for (let i = 0; i < p.spears; i++) ctx.drawImage(img['other/spear'], i * 70, 70);
-  for (let i = 0; i < level.enemyHud; i++) ctx.drawImage(img['other/enemy heart'], 1210 - i * 70, 0);
+  if (level.boss) {
+    const b = level.boss, k = Math.max(0, b.lives) / b.maxLives;
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(660, 22, 600, 26);
+    ctx.fillStyle = k <= 0.5 ? '#e0531f' : '#c8102e';
+    ctx.fillRect(664, 26, 592 * k, 18);
+    ctx.strokeStyle = '#ffd76a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(660, 22, 600, 26);
+    text('King Valador', 960, 54, { size: 20, color: '#ffd76a' });
+  } else {
+    const met = level.killed >= level.cfg.goal;
+    text(`Defeated  ${level.killed} / ${level.cfg.goal}`, 14, 132, { size: 24, align: 'left', color: met ? '#ffd76a' : '#fff' });
+  }
+  if (touch.active) drawTouchButtons();
 }
 
+// Το tutorial της 1ης πίστας· κάθε μάθημα ολοκληρώνεται μόλις ο παίκτης κάνει την κίνηση.
 const LESSONS = [
-  'Press LEFT/RIGHT (LEFT ANALOG) to MOVE.',
-  'Press SHIFT + LEFT/RIGHT (RB + LEFT ANALOG) to RUN.',
-  'Press UP (A Button) to JUMP.',
-  'Press Z (X Button) to ATTACK.',
-  'Press DOWN (Y Button) to CROUCH.',
-  'While crouching press X (B Button) for a STEALTH KILL.',
+  [() => `Press ${bindLabel('left')} / ${bindLabel('right')} to MOVE.`, p => p.moving],
+  [() => `Hold ${bindLabel('run')} while moving to RUN.`, p => p.running],
+  [() => `Press ${bindLabel('jump')} to JUMP.`, p => !p.onGround],
+  [() => `Press ${bindLabel('attack')} to ATTACK.`, p => p.swing > 0],
+  [() => `Hold ${bindLabel('crouch')} to CROUCH. Enemies looking away cannot see you.`, p => p.crouching],
+  [() => `While crouching press ${bindLabel('spear')} to throw a SPEAR: it kills instantly.`, p => p.thrust > 0],
+  [() => 'Strike an unaware enemy from behind for an instant kill.', (p, level) => level.killed > 0],
 ];
 function levelMessage(level) {
   const k = level.killed, cfg = level.cfg;
   if (level.n === 5) return [];
-  if (level.lessons && level.lessons.includes(false)) return [LESSONS[level.lessons.indexOf(false)]];
+  if (level.lessons && level.lessons.includes(false)) return [LESSONS[level.lessons.indexOf(false)][0]()];
   if (level.n === 4) {
-    return k < 50
-      ? ['This is your greatest battle against King Valador!', `Kill every soldier on the battlefield! (${k}/50)`]
-      : ['Victory is ours! Proceed to FINISH to kill King Valador!'];
+    return k < cfg.goal
+      ? ['This is your greatest battle against King Valador!', 'Break through his army!']
+      : ['Victory is ours! Proceed to FINISH to face King Valador!'];
   }
   if (k === 0) return ["You haven't killed anyone! What kind of warrior are you?"];
   if (k >= cfg.enemies) return ['You killed everyone in this level. You are a true warrior! Proceed to FINISH!'];
   if (k >= cfg.goal) return ['You are ready to complete the Level! Proceed to FINISH!'];
-  return [`You killed ${k} soldiers! ${cfg.goal - k} remaining to finish this level!`];
+  return [];
 }
 
-// ---------------------------------------------------------------- Οθόνες
+// ---------------------------------------------------------------- Οθόνη πίστας
+const PAUSE_MENU = [['Resume', 400], ['Restart level', 460], ['Main menu', 520]];
+const OVER_MENU = [['Try again', 480], ['Main menu', 540]];
+
 states.level = {
   enter(n) {
     game.chosen = n;
     this.level = new Level(n);
-    Object.assign(ctrl, { canAttack: true, canStealth: true, aCooldown: 0, sCooldown: 0 });
     music(`Level ${n} Sound`);
+  },
+  choose(option) {
+    const level = this.level;
+    if (option === 'Resume') level.paused = false;
+    else if (option === 'Restart level' || option === 'Try again') go('level', 500, level.n);
+    else if (option === 'Main menu') go('menu', 800);
   },
   update(dt) {
     const level = this.level, p = level.player;
-    if (pressed('Escape')) { go('menu', 800); return; }
-    if (level.over) {
-      if (pressed('Enter')) go('level', 500, level.n);
+    const pauseKey = keyHit('Escape') || actPressed('pause');
+    if (level.over || level.paused) {
+      const menu = level.over ? OVER_MENU : PAUSE_MENU;
+      const clicked = mouse.pressed && menu.find(([label, y]) => hot(label, 640, y));
+      if (clicked) this.choose(clicked[0]);
+      else if (level.over) {
+        if (keyHit('Enter') || actPressed('pause')) this.choose('Try again');
+        else if (keyHit('Escape')) this.choose('Main menu');
+      } else if (pauseKey) this.choose('Resume');
+      else if (keyHit('KeyR')) this.choose('Restart level');
+      else if (keyHit('KeyQ') || actPressed('back')) this.choose('Main menu');
       return;
     }
     if (level.done) return;
+    if (pauseKey) { level.paused = true; return; }
     handleInput(level, dt);
     physics(level, dt);
     think(level, dt);
-    if (level.lessons) {
-      const done = [p.moving, p.running, !p.onGround, p.attacking, p.crouching, p.stealthing];
-      done.forEach((d, i) => { if (d) level.lessons[i] = true; });
-    }
+    if (level.lessons) LESSONS.forEach(([, done], i) => { if (done(p, level)) level.lessons[i] = true; });
     if (!p.alive) { level.over = true; return; }
     const finished = level.n === 5
-      ? level.killed >= 1
+      ? !level.boss.alive
       : p.x >= level.cfg.length && level.killed >= level.cfg.goal;
     if (finished) {
       level.done = true;
@@ -709,15 +1162,22 @@ states.level = {
     levelMessage(level).forEach((line, i) => text(line, 640, 6 + i * 34));
     if (level.toast) text(level.toast.text, 640, 120, { size: 30, color: '#ffe08a' });
     if (level.over) {
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx.fillRect(0, 0, W, H);
-      text('You have fallen', 640, 360, { size: 72, color: '#c8102e' });
-      text('Press ENTER to try again', 640, 480, { size: 30 });
-      text('Press ESC for the main menu', 640, 530, { size: 24, color: '#ccc' });
+      shade(0.65);
+      text('You have fallen', 640, 340, { size: 72, color: '#c8102e' });
+      for (const [label, y] of OVER_MENU) button(label, 640, y);
+      text('ENTER — try again     ESC — main menu', 640, 620, { size: 18, color: '#aaa' });
+      drawCursor();
+    } else if (level.paused) {
+      shade(0.6);
+      text('Paused', 640, 280, { size: 64 });
+      for (const [label, y] of PAUSE_MENU) button(label, 640, y);
+      text('ESC — resume     R — restart     Q — main menu', 640, 610, { size: 18, color: '#aaa' });
+      drawCursor();
     }
   },
 };
 
+// ---------------------------------------------------------------- Μενού
 const MENU_BUTTONS = [
   ['New_Game', 460], ['Load_Chapter', 560], ['Options', 660], ['Credits', 760],
 ];
@@ -748,6 +1208,7 @@ states.menu = {
     ctx.drawImage(img['backgrounds/menubg'], 0, 0);
     const hover = this.hovered();
     for (const [name, y] of MENU_BUTTONS) ctx.drawImage(img[`buttons/${name}${name === hover ? '(P)' : ''}`], 549, y);
+    text(`v${VERSION}`, 1266, 928, { size: 16, align: 'right', color: '#ddd' });
     drawCursor();
   },
 };
@@ -755,7 +1216,7 @@ states.menu = {
 const CHAPTERS = [[424, 195], [967, 748], [340, 707], [925, 260], [655, 490]];
 states.load = {
   update() {
-    if (pressed('Escape')) { go('menu'); return; }
+    if (keyHit('Escape')) { go('menu'); return; }
     if (!mouse.pressed) return;
     if (over(img['options/back_button'], 10, 10)) { sfx('optionsClick'); go('menu'); return; }
     CHAPTERS.forEach(([cx, cy], i) => {
@@ -774,22 +1235,24 @@ states.load = {
   },
 };
 
+// Το σπαθί και το στιλέτο «μπαίνουν στη θήκη» όσο χαμηλώνει η ένταση: 1 → 0.5 → 0 → 1.
+const swordX = () => 45 + settings.music * 200;
+const daggerX = () => 950 + settings.sfx * 100;
+const nextVolume = v => (v > 0 ? Math.max(0, v - 0.5) : 1);
 states.options = {
-  swordX: 245, daggerX: 1050,
   update() {
-    if (pressed('Escape')) { go('menu'); return; }
+    if (keyHit('Escape')) { go('menu'); return; }
     if (!mouse.pressed) return;
     const hit = (name, x, y) => over(img[`options/${name}`], x, y);
-    if (hit('shieldSmall', 580, 570)) canvas.classList.add('small');
-    else if (hit('shieldBig', 680, 520)) canvas.classList.remove('small');
-    else if (hit('s', this.swordX, 780) || hit('ss', 10, 800)) {
-      if (this.swordX > 45) { this.swordX -= 100; setMusicVolume(Math.max(0, audio.musicVol - 0.5)); }
-      else { this.swordX = 245; setMusicVolume(1); }
-    } else if (hit('d', this.daggerX, 800) || hit('ds', 950, 800)) {
-      if (this.daggerX > 950) { this.daggerX -= 50; audio.sfxVol = Math.max(0, audio.sfxVol - 0.5); }
-      else { this.daggerX = 1050; audio.sfxVol = 1; }
-    } else if (hit('back_button', 10, 10)) { sfx('optionsClick'); go('menu'); return; }
+    if (hit('shieldSmall', 580, 570)) settings.small = true;
+    else if (hit('shieldBig', 680, 520)) settings.small = false;
+    else if (hit('s', swordX(), 780) || hit('ss', 10, 800)) setMusicVolume(nextVolume(settings.music));
+    else if (hit('d', daggerX(), 800) || hit('ds', 950, 800)) settings.sfx = nextVolume(settings.sfx);
+    else if (hot('Controls', 640, 880, 34)) { sfx('optionsClick'); go('controls'); return; }
+    else if (hit('back_button', 10, 10)) { sfx('optionsClick'); go('menu'); return; }
     else return;
+    canvas.classList.toggle('small', settings.small);
+    saveSettings();
     sfx('optionsClick');
   },
   render() {
@@ -799,12 +1262,73 @@ states.options = {
     ctx.drawImage(o('shieldSmall'), 580, 570);
     ctx.drawImage(o('shieldBig'), 680, 520);
     ctx.drawImage(o('optMusic'), 70, 730);
-    ctx.drawImage(o('s'), this.swordX, 780);
+    ctx.drawImage(o('s'), swordX(), 780);
     ctx.drawImage(o('ss'), 10, 800);
     ctx.drawImage(o('optSFX'), 900, 730);
-    ctx.drawImage(o('d'), this.daggerX, 800);
+    ctx.drawImage(o('d'), daggerX(), 800);
     ctx.drawImage(o('ds'), 950, 800);
     ctx.drawImage(o('back_button'), 10, 10);
+    button('Controls', 640, 880, 34);
+    drawCursor();
+  },
+};
+
+const ACTIONS = [
+  ['left', 'Move left'], ['right', 'Move right'], ['jump', 'Jump'], ['crouch', 'Crouch'],
+  ['run', 'Run'], ['attack', 'Attack'], ['spear', 'Spear (while crouching)'],
+];
+const rowY = i => 230 + i * 68;
+states.controls = {
+  waiting: null,
+  rowAt() {
+    if (mouse.x < 280 || mouse.x > 1000) return -1;
+    return ACTIONS.findIndex((a, i) => mouse.y >= rowY(i) - 10 && mouse.y < rowY(i) + 50);
+  },
+  bind(action, key) {
+    // Κάθε πλήκτρο ανήκει σε μία μόνο ενέργεια.
+    for (const a of Object.keys(settings.keys)) settings.keys[a] = settings.keys[a].filter(k => k !== key);
+    settings.keys[action] = [key];
+    saveSettings();
+  },
+  update() {
+    if (keyHit('Escape')) { go('options'); return; }
+    if (!mouse.pressed) return;
+    const i = this.rowAt();
+    if (i >= 0) {
+      const action = ACTIONS[i][0];
+      this.waiting = action;
+      keyCapture = key => {
+        keyCapture = null;
+        this.waiting = null;
+        if (key !== 'Escape') this.bind(action, key);
+      };
+      sfx('optionsClick');
+    } else if (hot('Reset to defaults', 640, 760)) {
+      settings.keys = defaultKeys();
+      saveSettings();
+      sfx('optionsClick');
+    } else if (over(img['options/back_button'], 10, 10)) { sfx('optionsClick'); go('options'); }
+  },
+  leave() { keyCapture = null; this.waiting = null; },
+  render() {
+    ctx.drawImage(img['backgrounds/menubg'], 0, 0);
+    shade(0.72);
+    text('Controls', 640, 110, { size: 56, color: '#ffd76a' });
+    text('Click an action, then press the new key.', 640, 180, { size: 20, color: '#ccc' });
+    const hover = this.rowAt();
+    ACTIONS.forEach(([action, label], i) => {
+      const y = rowY(i), waiting = this.waiting === action;
+      if (i === hover || waiting) {
+        ctx.fillStyle = 'rgba(255,215,106,0.15)';
+        ctx.fillRect(280, y - 10, 720, 60);
+      }
+      text(label, 310, y, { size: 28, align: 'left' });
+      const list = settings.keys[action].map(keyLabel).join('  or  ') || '— not set —';
+      text(waiting ? 'Press a key…' : list, 970, y, { size: 28, align: 'right', color: waiting ? '#ffd76a' : '#9fd3ff' });
+    });
+    button('Reset to defaults', 640, 760);
+    text('Gamepad: stick move · A jump · X attack · Y crouch · B spear · RB run · Start pause', 640, 850, { size: 18, color: '#aaa' });
+    ctx.drawImage(img['options/back_button'], 10, 10);
     drawCursor();
   },
 };
@@ -814,7 +1338,7 @@ states.credits = {
   enter() { this.time = 0; music('creditsMusic'); },
   update(dt) {
     this.time += dt;
-    if (pressed('Enter') || pressed('Escape') || mouse.pressed || this.time >= CREDIT_SWORDS.length * 3000) {
+    if (keyHit('Enter') || keyHit('Escape') || mouse.pressed || this.time >= CREDIT_SWORDS.length * 3000) {
       fadeMusic(1000);
       go('menu', 1000);
     }
@@ -835,15 +1359,15 @@ states.book = {
     music(this.page === 1 ? 'readingMusic' : this.page === 6 ? 'readingMusic3' : 'readingMusic2');
   },
   update() {
-    if (pressed('Escape')) { game.chosen = Math.min(5, game.chosen); go('menu', 800); return; }
-    if (!mouse.pressed && !pressed('Enter') && !pressed('Space')) return;
+    if (keyHit('Escape')) { game.chosen = Math.min(5, game.chosen); go('menu', 800); return; }
+    if (!mouse.pressed && !keyHit('Enter') && !keyHit('Space') && !actPressed('jump') && !actPressed('pause')) return;
     fadeMusic(1000);
     if (game.chosen === 6) { game.chosen = 5; go('menu', 1000); }
     else go('level', 1000, game.chosen);
   },
   render() {
     ctx.drawImage(img[`books/Story Book (${this.page})`], 0, 0);
-    text('Click to continue', 1260, 925, { size: 18, align: 'right', color: '#f4e6c0' });
+    text(touch.active ? 'Tap to continue' : 'Click to continue', 1260, 925, { size: 18, align: 'right', color: '#f4e6c0' });
     drawCursor();
   },
 };
@@ -854,8 +1378,7 @@ states.start = {
   },
   render() {
     ctx.drawImage(img['backgrounds/menubg'], 0, 0);
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillRect(0, 0, W, H);
+    shade(0.55);
     text('Click to begin', 640, 620, { size: 48 });
     text('F — fullscreen', 640, 690, { size: 20, color: '#ccc' });
     drawCursor();
@@ -865,11 +1388,12 @@ states.start = {
 // ---------------------------------------------------------------- Κύριος βρόχος
 function tick(dt) {
   clock += dt;
-  pollGamepad();
+  pollVirtual();
   if (transition) {
     transition.t += dt;
     if (transition.t >= transition.dur) {
       if (transition.phase === 'out') {
+        if (state && state.leave) state.leave();
         state = states[transition.name];
         if (state.enter) state.enter(transition.arg);
         transition = { phase: 'in', t: 0, dur: 500 };
@@ -894,8 +1418,7 @@ function render() {
   state.render();
   if (transition) {
     const k = Math.min(1, transition.t / transition.dur);
-    ctx.fillStyle = `rgba(0,0,0,${transition.phase === 'out' ? k : 1 - k})`;
-    ctx.fillRect(0, 0, W, H);
+    shade(transition.phase === 'out' ? k : 1 - k);
   }
 }
 
@@ -911,5 +1434,5 @@ requestAnimationFrame(frame);
 loadImages().then(() => { state = states.start; });
 
 // Για δοκιμές/αποσφαλμάτωση από την κονσόλα.
-window.saldimor = { game, states, go, tick, get state() { return state; } };
+window.saldimor = { game, settings, states, go, tick, get state() { return state; } };
 })();
