@@ -7,9 +7,14 @@
 (() => {
 'use strict';
 
-const VERSION = '1.3';
+const VERSION = '1.4';
 const W = 1280, H = 960, TILE = 64, STEP = 1000 / 60;
 const LEFT = -1, RIGHT = 1;
+// Σε κινητό πλαγιαστά ο καμβάς φαρδαίνει (VW > W) ώστε η πίστα να γεμίζει όλη την οθόνη.
+// Τα μενού και τα κείμενα μένουν σε πλαίσιο 1280 στο κέντρο, μετατοπισμένο κατά ox.
+const MAX_VW = 2240;
+let VW = W, ox = 0;
+const safe = { left: 0, right: 0 };   // περιθώρια για εγκοπή/στρογγυλεμένες γωνίες, σε pixels καμβά
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
@@ -208,7 +213,7 @@ addEventListener('blur', () => keys.clear());
 
 function toCanvas(clientX, clientY) {
   const r = canvas.getBoundingClientRect();
-  return { x: (clientX - r.left) * W / r.width, y: (clientY - r.top) * H / r.height };
+  return { x: (clientX - r.left) * VW / r.width - ox, y: (clientY - r.top) * H / r.height };
 }
 addEventListener('mousemove', e => {
   if (performance.now() - lastTouch > 1000) setTouchMode(false);
@@ -222,6 +227,9 @@ addEventListener('mousedown', e => {
 // Αφή: τα κουμπιά είναι στοιχεία HTML έξω από τον καμβά (βλ. index.html), ώστε να μην κρύβουν το παιχνίδι.
 const padEl = document.getElementById('pad'), fsButton = document.getElementById('fs');
 let lastTouch = -1e9;
+// Πλαγιαστά ζητάμε μόνοι μας πλήρη οθόνη· αν ο παίκτης βγει από αυτήν, δεν επιμένουμε.
+let autoFullscreen = true;
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) autoFullscreen = false; });
 if (!document.fullscreenEnabled) fsButton.style.display = 'none';
 function setTouchMode(on) {
   if (touch.active === on) return;
@@ -250,7 +258,10 @@ function onTouch(e) {
     }
   } else if (e.type === 'touchend') {
     unlockAudio();
-    if (el === fsButton) toggleFullscreen();
+    if (el === fsButton) { autoFullscreen = false; toggleFullscreen(); }
+    else if (autoFullscreen && document.fullscreenEnabled && !document.fullscreenElement && window.innerWidth > window.innerHeight) {
+      toggleFullscreen();
+    }
   }
   for (const b of padEl.children) {
     const a = b.dataset.a;
@@ -363,7 +374,7 @@ function over(image, x, y) {
 }
 function shade(alpha) {
   ctx.fillStyle = `rgba(0,0,0,${alpha})`;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(-ox, 0, VW, H);
 }
 
 const fxCanvas = document.createElement('canvas');
@@ -552,10 +563,11 @@ class Level {
   }
 
   xOffset() {
-    const maxX = this.w * TILE - 640, px = this.player.x;
-    if (px < 640) return 0;
-    if (px > maxX) return maxX - 640;
-    return Math.trunc(px - 640);
+    const mapW = this.w * TILE, half = VW / 2, px = this.player.x;
+    if (mapW <= VW) return Math.trunc((mapW - VW) / 2);   // πίστα στενότερη από την οθόνη: στο κέντρο
+    if (px < half) return 0;
+    if (px > mapW - half) return mapW - VW;
+    return Math.trunc(px - half);
   }
 
   float(c, str, color = '#fff') { this.floaters.push({ x: c.x + 48, y: c.y + 10, text: str, color, t: 900 }); }
@@ -1185,7 +1197,7 @@ function drawGate(level, off) {
   const g = level.gate;
   if (!g) return;
   const x = g.x - off, top = g.y - 250;
-  if (x < -150 || x > W + 150) return;
+  if (x < -150 || x > VW + 150) return;
   const open = level.killed >= level.cfg.goal;
   ctx.fillStyle = '#3b2a1a';
   ctx.fillRect(x - 84, top, 8, 250);
@@ -1201,17 +1213,24 @@ function drawGate(level, off) {
 
 function renderLevel(level) {
   const off = level.xOffset(), bg = level.background, p = level.player;
-  const factor = -(bg.width - W) / (level.w * TILE - W);
+  const span = level.w * TILE - VW;
+  const factor = span > 0 ? Math.min(0, -(bg.width - VW) / span) : 0;
+  const bgX = Math.max(0, off) * factor;
   ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(0, 0, VW, H);
   ctx.save();
   if (level.shake > 0 && !level.paused) ctx.translate((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10);
-  ctx.drawImage(bg, off * factor, 0);
-  ctx.drawImage(bg, off * factor + bg.width, 0);
+  if (bg.width < VW) {
+    ctx.drawImage(bg, 0, 0, VW, bg.height);      // φόντο στενότερο από την οθόνη: απλώνεται αντί να επαναληφθεί
+  } else {
+    ctx.drawImage(bg, bgX, 0);
+    ctx.drawImage(bg, bgX + bg.width, 0);
+  }
 
-  const c0 = Math.floor(off / TILE), shift = -(off % TILE);
+  const c0 = Math.floor(off / TILE), shift = c0 * TILE - off, cols = Math.ceil(VW / TILE);
   for (const layer of level.layers) {
-    for (let c = 0; c <= 20; c++) {
+    for (let c = 0; c <= cols; c++) {
+      if (c0 + c < 0) continue;
       if (c0 + c >= level.w) break;
       for (let r = 0; r < level.h; r++) {
         const gid = layer[r * level.w + c0 + c];
@@ -1248,7 +1267,7 @@ function renderLevel(level) {
   for (const c of [...level.characters.slice(1), p]) {
     if (c.trapDead) continue;
     let x = c.x - off;
-    if (x < -96 || x > W) continue;
+    if (x < -96 || x > VW) continue;
     let tint = c.flash > 0 ? 'rgba(255,255,255,0.8)' : null;
     if (c.isPlayer) {
       if (c.alive && c.invuln > 0 && Math.floor(clock / 80) % 2) continue;   // αναβοσβήνει όσο είναι άτρωτος
@@ -1279,19 +1298,23 @@ function renderLevel(level) {
   }
   ctx.restore();
 
-  // HUD
+  // HUD: αριστερά οι ζωές (μέσα από την εγκοπή του κινητού), ο αρχηγός δεξιά ή στο κέντρο σε φαρδιά οθόνη
+  const bossX = VW > W ? VW / 2 - 300 : 660;
+  ctx.save();
+  ctx.translate(safe.left, 0);
   for (let i = 0; i < p.lives; i++) ctx.drawImage(img['other/heart'], i * 70, 0);
   for (let i = 0; i < p.spears; i++) ctx.drawImage(img['other/spear'], i * 70, 70);
   if (level.boss) {
     const b = level.boss, k = Math.max(0, b.lives) / b.maxLives;
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(660, 22, 600, 26);
+    const x = bossX - safe.left;
+    ctx.fillRect(x, 22, 600, 26);
     ctx.fillStyle = k <= 0.5 ? '#e0531f' : '#c8102e';
-    ctx.fillRect(664, 26, 592 * k, 18);
+    ctx.fillRect(x + 4, 26, 592 * k, 18);
     ctx.strokeStyle = '#ffd76a';
     ctx.lineWidth = 2;
-    ctx.strokeRect(660, 22, 600, 26);
-    text('King Valador', 960, 54, { size: 20, color: '#ffd76a' });
+    ctx.strokeRect(x, 22, 600, 26);
+    text('King Valador', x + 300, 54, { size: 20, color: '#ffd76a' });
   } else {
     const met = level.killed >= level.cfg.goal;
     text(`Defeated  ${level.killed} / ${level.cfg.goal}`, 14, 132, { size: 24 * Math.min(ui, 1.5), align: 'left', color: met ? '#ffd76a' : '#fff' });
@@ -1305,6 +1328,7 @@ function renderLevel(level) {
     ctx.globalAlpha = 1;
     text(mate.rescue ? 'ready' : 'resting', 14 + size, y + size * 0.3, { size: 16 * s, align: 'left', color: mate.rescue ? '#9fd3ff' : '#888' });
   }
+  ctx.restore();
 }
 
 // Το tutorial της 1ης πίστας· κάθε μάθημα ολοκληρώνεται μόλις ο παίκτης κάνει την κίνηση.
@@ -1397,6 +1421,8 @@ states.level = {
   render() {
     const level = this.level;
     renderLevel(level);
+    ctx.save();
+    ctx.translate(ox, 0);
     // Σε μικρή οθόνη τα μηνύματα μεγαλώνουν, αναδιπλώνονται και κατεβαίνουν κάτω από το HUD.
     const big = ui > 1, size = 22 * ui;
     let y = big ? 132 + 40 * Math.min(ui, 1.5) : 6;
@@ -1406,6 +1432,7 @@ states.level = {
     if (level.toast) text(level.toast.text, 640, big ? Math.max(y + 20, 330) : 120, { size: 30 * Math.min(ui, 1.5), color: '#ffe08a' });
     if (level.over) drawOverlay(OVER_MENU, 0.65);
     else if (level.paused) drawOverlay(PAUSE_MENU, 0.6);
+    ctx.restore();
   },
 };
 
@@ -1663,20 +1690,51 @@ function tick(dt) {
   mouse.pressed = false;
 }
 
+// Προσαρμόζει τον καμβά στην οθόνη. Μόνο σε συσκευή αφής που κρατιέται πλαγιαστά φαρδαίνει η εικόνα.
+const safeProbe = document.getElementById('probe');
+let layoutTick = 0;
+function layout() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const wide = touch.active && vw > vh * 1.34;
+  const target = wide ? Math.max(W, Math.min(MAX_VW, Math.round(H * vw / vh / 2) * 2)) : W;
+  if (target !== VW) { VW = target; canvas.width = VW; }
+  ox = (VW - W) / 2;
+  document.body.classList.toggle('wide', wide);
+  ui = Math.max(1, Math.min(1.9, 570 / (canvas.clientHeight || H)));
+  if (layoutTick++ % 30 === 0) {
+    const cs = wide && safeProbe ? getComputedStyle(safeProbe) : null, k = VW / (canvas.clientWidth || VW);
+    safe.left = cs ? (parseFloat(cs.paddingLeft) || 0) * k : 0;
+    safe.right = cs ? (parseFloat(cs.paddingRight) || 0) * k : 0;
+  }
+}
+
 function render() {
-  ui = Math.max(1, Math.min(1.9, 760 / (canvas.clientWidth || W)));
+  layout();
   const level = state === states.level && !transition ? state.level : null;
   document.body.classList.toggle('playing', !!level && !level.paused && !level.over);
-  if (!state) {
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, W, H);
-    text(`Loading… ${Math.round(loaded / IMAGES.length * 100)}%`, 640, 450, { size: 36 });
-    return;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, VW, H);
+  if (state === states.level) {
+    state.render();
+  } else {
+    if (ox > 0) {
+      // Στα μενού, οι πλαϊνές λωρίδες γεμίζουν με το φόντο του μενού σκουρυμένο αντί για μαύρο.
+      ctx.drawImage(img['backgrounds/menubg'], 0, (H - VW * 0.75) / 2, VW, VW * 0.75);
+      ctx.fillStyle = 'rgba(0,0,0,0.7)';
+      ctx.fillRect(0, 0, VW, H);
+    }
+    ctx.save();
+    ctx.translate(ox, 0);
+    if (state) state.render();
+    else text(`Loading… ${Math.round(loaded / IMAGES.length * 100)}%`, 640, 450, { size: 36 });
+    ctx.restore();
   }
-  state.render();
   if (transition) {
     const k = Math.min(1, transition.t / transition.dur);
+    ctx.save();
+    ctx.translate(ox, 0);
     shade(transition.phase === 'out' ? k : 1 - k);
+    ctx.restore();
   }
 }
 
@@ -1692,5 +1750,5 @@ requestAnimationFrame(frame);
 loadImages().then(() => { state = states.start; });
 
 // Για δοκιμές/αποσφαλμάτωση από την κονσόλα.
-window.saldimor = { game, settings, states, go, tick, get state() { return state; } };
+window.saldimor = { game, settings, states, go, tick, get state() { return state; }, get view() { return { VW, ox, safe }; } };
 })();
